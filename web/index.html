@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>魔然滑行 · Moran Swipe M2 原型</title>
+  <link rel="stylesheet" href="./style.css?v=20261207b" />
+</head>
+<body>
+  <div class="app">
+    <!-- 顶部栏：模式切换 + 录制与辅助开关 -->
+    <header class="topbar">
+      <div class="mode-tabs" role="tablist">
+        <button id="tabFree" class="tab active" type="button">自由打字</button>
+        <button id="tabEval" class="tab" type="button">60词验收</button>
+      </div>
+      <div class="top-actions">
+        <button id="btnEngine" class="pill engine-pill" type="button" title="一键切换解码引擎：SHARK2 几何 / 端侧神经 ONNX">SHARK2</button>
+        <button id="btnRecord" class="pill rec-off" type="button" title="录制真手指轨迹到本地 data/recordings/">
+          <span class="dot"></span>
+          <span id="recLabel">录</span>
+          <span id="recCount" class="badge">0</span>
+        </button>
+        <button id="btnHints" class="pill active" type="button" title="显示自然码韵母与飞键提示">韵</button>
+        <button id="btnAutoCommit" class="pill active" type="button" title="滑完自动上屏首位，点候选可替换">直出</button>
+      </div>
+    </header>
+
+    <!-- 自由打字区 -->
+    <section id="panelFree" class="stage">
+      <div class="output-wrap">
+        <div id="outputText" class="output-text" aria-live="polite"><span class="placeholder">单点一简（w我 u是 n你），连滑出词（je就是 yxx一些 ynwk因为）…</span></div>
+        <button id="btnClear" class="icon-btn" type="button" title="清空文本">清空</button>
+      </div>
+      <div class="status-strip">
+        <span id="dictStatus" class="status-chip">词典加载中…</span>
+        <span id="debugMetric" class="debug-metric">等待滑行</span>
+      </div>
+    </section>
+
+    <!-- M1 60词真机验收 & 轨迹录制区 -->
+    <section id="panelEval" class="stage hidden">
+      <div class="eval-metrics">
+        <div class="metric-box">
+          <div class="metric-val" id="evalProgress">0/60</div>
+          <div class="metric-lbl">进度</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-val accent" id="evalTop1">--%</div>
+          <div class="metric-lbl">Top-1</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-val good" id="evalTop3">--%</div>
+          <div class="metric-lbl">Top-3</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-val" id="evalLatency">--ms</div>
+          <div class="metric-lbl">解码</div>
+        </div>
+      </div>
+
+      <div class="eval-card">
+        <div class="eval-card-head">
+          <span id="evalTag" class="eval-tag">准备中</span>
+          <div class="eval-controls">
+            <button id="btnEvalRetry" class="mini-btn" type="button">重划</button>
+            <button id="btnEvalSkip" class="mini-btn" type="button">跳过</button>
+            <button id="btnEvalReset" class="mini-btn" type="button">重置</button>
+          </div>
+        </div>
+        <div class="eval-target-row">
+          <span id="evalWord" class="eval-word">--</span>
+          <span id="evalHint" class="eval-hint">--</span>
+        </div>
+        <div id="evalFeedback" class="eval-feedback">在下方键盘直接划出目标词，自动记分并同步录制真实轨迹</div>
+      </div>
+    </section>
+
+    <!-- 候选栏（紧贴键盘上方，贴合真实手机输入法） -->
+    <section class="cand-bar">
+      <div id="composingPill" class="composing-pill hidden"></div>
+      <div id="candList" class="cand-list">
+        <span class="cand-empty">候选词区</span>
+      </div>
+      <button id="btnHand" class="hand-btn active" type="button" title="切换单手键盘位置：右手 / 全宽 / 左手">右手</button>
+    </section>
+
+    <!-- 触控键盘 + 荧光轨迹 Canvas 叠加层 -->
+    <section id="keyboardWrap" class="keyboard-wrap">
+      <canvas id="trailCanvas" class="trail-canvas"></canvas>
+      <div id="keyboard" class="keyboard">
+        <!-- JS 动态渲染三行字母 + 底部功能行 -->
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="./app.js?v=20261207c"></script>
+</body>
+</html>

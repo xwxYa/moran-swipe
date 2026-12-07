@@ -1,0 +1,127 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ * MoranSwipe M3 — 滑行备选编码状态机与 Smart Aux-First 协调器
+ *
+ * 核心交互契约：
+ *   1. 滑行松手默认送 Top-1 编码给原生 Rime 魔然引擎；若此前存在未锁定词则先 select(0) 上屏。
+ *   2. 候选栏右侧显示 Top-2/3 备选编码胶囊（中文预览），点击即刻 reset() 并喂入备选码。
+ *   3. 刚滑完立即按退格：一键整词撤销刚才滑入的整组编码。
+ *   4. 滑完后单点字母（Smart Aux-First 辅助码精调）：自动标记为手动编辑态、隐藏备选胶囊，
+ *      按键原封不动直通原生 Rime，之后按退格恢复逐字母正常删除。
+ */
+package org.fcitx.fcitx5.android.input.moran
+
+class MoranSwipeCoordinator {
+
+    data class AltChip(
+        val candidateIndex: Int,
+        val code: String,
+        val preview: String
+    )
+
+    private var candidates: List<MoranSwipeCandidate> = emptyList()
+    private var activeIndex: Int = -1
+    private var dirtyByManualTap: Boolean = false
+    private var suppressEmptyUntilNs: Long = 0L
+
+    var onAlternativesChanged: ((List<AltChip>) -> Unit)? = null
+
+    fun hasActivePureSwipe(): Boolean =
+        candidates.isNotEmpty() && activeIndex in candidates.indices && !dirtyByManualTap
+
+    fun activeCode(): String? =
+        if (activeIndex in candidates.indices) candidates[activeIndex].code else null
+
+    /**
+     * 在 `select(0)` 或 `reset()` 紧接着喂入新滑行编码的原子切换期调用，
+     * 防止上一帧异步回传的 `PreeditEmpty(true)` 误清刚建好的新滑行态。
+     */
+    fun markProgrammaticTransition(windowMs: Long = 260L) {
+        suppressEmptyUntilNs = System.nanoTime() + windowMs * 1_000_000L
+    }
+
+    /** 来自 KawaiiBar 的异步 PreeditEmpty 通知：忽略切换期回波，真实清空时才清理状态。 */
+    fun onPreeditBecameEmpty() {
+        if (System.nanoTime() < suppressEmptyUntilNs) {
+            return
+        }
+        clear()
+    }
+
+    /** 记录新一次滑行解码结果并返回应当送入 Rime 的 Top-1 编码。 */
+    fun onSwipeDecoded(decoded: List<MoranSwipeCandidate>): String? {
+        if (decoded.isEmpty()) {
+            clear()
+            return null
+        }
+        candidates = decoded.take(5)
+        activeIndex = 0
+        dirtyByManualTap = false
+        markProgrammaticTransition()
+        emitAlternatives()
+        return candidates[0].code
+    }
+
+    /** 用户点击某个备选编码胶囊，切换为该编码并返回新编码。 */
+    fun selectAlternative(candidateIndex: Int): String? {
+        if (candidateIndex !in candidates.indices || candidateIndex == activeIndex) {
+            return null
+        }
+        activeIndex = candidateIndex
+        dirtyByManualTap = false
+        markProgrammaticTransition()
+        emitAlternatives()
+        return candidates[activeIndex].code
+    }
+
+    /**
+     * 滑完后用户单点字母（辅助码精调）：隐藏备选胶囊，恢复常规逐字退格。
+     */
+    fun onManualLetterTap() {
+        if (candidates.isNotEmpty()) {
+            dirtyByManualTap = true
+            onAlternativesChanged?.invoke(emptyList())
+        }
+    }
+
+    /**
+     * 用户按下退格：若当前处于刚滑完且未手动修改态且 preedit 非空，返回 true 表示执行一键整词撤销。
+     */
+    fun consumeBackspaceWholeUndo(isPreeditNonEmpty: Boolean): Boolean {
+        if (hasActivePureSwipe() && isPreeditNonEmpty) {
+            clear()
+            return true
+        }
+        return false
+    }
+
+    fun clear() {
+        if (candidates.isNotEmpty() || activeIndex != -1) {
+            candidates = emptyList()
+            activeIndex = -1
+            dirtyByManualTap = false
+            onAlternativesChanged?.invoke(emptyList())
+        }
+    }
+
+    private fun emitAlternatives() {
+        if (candidates.size <= 1 || activeIndex !in candidates.indices) {
+            onAlternativesChanged?.invoke(emptyList())
+            return
+        }
+        val activeCode = candidates[activeIndex].code
+        val activePreview = candidates[activeIndex].preview
+        val seenCodes = HashSet<String>().apply { add(activeCode) }
+        val chips = ArrayList<AltChip>(2)
+        for (i in candidates.indices) {
+            if (i == activeIndex) continue
+            val c = candidates[i]
+            if (!seenCodes.add(c.code)) continue
+            // 预览文字相同时附带括号码方便区分，否则简洁显示中文预览
+            val label = if (c.preview == activePreview) "${c.preview}(${c.code})" else c.preview
+            chips.add(AltChip(i, c.code, label))
+            if (chips.size >= 2) break
+        }
+        onAlternativesChanged?.invoke(chips)
+    }
+}

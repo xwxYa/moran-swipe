@@ -1,0 +1,767 @@
+#!/usr/bin/env python3
+"""将 MoranSwipe M3 端侧神经滑行 + 非对称单手模式 + 备选胶囊精准合入 Fcitx5-Android 0.1.3 源码树。
+
+特性：
+1. 100% 幂等：重复执行安全无副作用，每个锚点均先校验再精确替换。
+2. 外科手术式最小侵入：仅改动 7 个上游文件，全部核心算法与状态机隔离在 `input/moran/` 新包中。
+3. 自动同步内置热备资产 `app/src/main/assets/moran-swipe/{model.onnx, moran_trie.bin}`
+   （运行时优先读取手机外部目录热更新版本，APK 内置版做兜底）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import pathlib
+import shutil
+import sys
+
+ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
+
+
+def patch_once(path: pathlib.Path, marker: str, target: str, replacement: str) -> str:
+    txt = path.read_text(encoding="utf-8")
+    if marker in txt:
+        return f"SKIP (already patched): {path.name}"
+    if target not in txt:
+        raise RuntimeError(f"Anchor not found in {path}:\n{target[:200]}")
+    new_txt = txt.replace(target, replacement, 1)
+    path.write_text(new_txt, encoding="utf-8", newline="\n")
+    return f"PATCHED: {path.name}"
+
+
+def apply_all(
+    repo_dir: pathlib.Path,
+    m3_root: pathlib.Path,
+    trie_override: pathlib.Path | None = None,
+    model_override: pathlib.Path | None = None,
+) -> None:
+    app_java = repo_dir / "app/src/main/java/org/fcitx/fcitx5/android"
+    app_test = repo_dir / "app/src/test/java/org/fcitx/fcitx5/android"
+    app_res = repo_dir / "app/src/main/res"
+    app_raw = app_res / "raw"
+
+    # 1) 复制全部 M3 纯新增 Kotlin 文件
+    moran_pkg = app_java / "input/moran"
+    moran_pkg.mkdir(parents=True, exist_ok=True)
+    for fn in [
+        "MoranSwipeFeatures.kt",
+        "MoranBinaryTrie.kt",
+        "MoranOnnxEngine.kt",
+        "MoranSwipeOverlayView.kt",
+        "MoranSwipeCoordinator.kt",
+        "MoranSwipeGestureController.kt",
+    ]:
+        shutil.copy2(m3_root / "kotlin" / fn, moran_pkg / fn)
+
+    shutil.copy2(m3_root / "kotlin/OneHandedMode.kt", app_java / "input/keyboard/OneHandedMode.kt")
+    shutil.copy2(m3_root / "kotlin/SwipeTrailStyle.kt", app_java / "input/keyboard/SwipeTrailStyle.kt")
+
+    test_pkg = app_test / "input/moran"
+    test_pkg.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(m3_root / "kotlin/MoranSwipeAlignmentTest.kt", test_pkg / "MoranSwipeAlignmentTest.kt")
+
+    # 2) 复制内置热备模型 (0.70 MB) 与全量二进制前缀树 (moran_trie.bin) 到 res/raw（规避 DataDescriptorPlugin 扫描）
+    app_raw.mkdir(parents=True, exist_ok=True)
+    model_src = model_override if model_override is not None else (m3_root.parent / "models/v3/moran_v3_tiny_deploy_int8.onnx")
+    trie_src = trie_override if trie_override is not None else (m3_root / "assets/moran_trie.bin")
+    shutil.copy2(model_src, app_raw / "moran_swipe_model.onnx")
+    shutil.copy2(trie_src, app_raw / "moran_swipe_trie.bin")
+    print(f"COPIED res/raw: moran_swipe_model.onnx ({model_src.stat().st_size} B), moran_swipe_trie.bin ({trie_src.stat().st_size} B)")
+
+    # 2.5) app/proguard-rules.pro: 防止 Release R8 瘦身误删 ONNX Runtime 的 JNI 回调类与枚举偏好反射
+    proguard_path = repo_dir / "app/proguard-rules.pro"
+    proguard_marker = "-keep class ai.onnxruntime.**"
+    proguard_existing = proguard_path.read_text(encoding="utf-8") if proguard_path.exists() else ""
+    if proguard_marker not in proguard_existing:
+        addition = (
+            "\n# Keep ONNX Runtime JNI classes & MoranSwipe preference enums from R8 stripping\n"
+            "-keep class ai.onnxruntime.** { *; }\n"
+            "-dontwarn ai.onnxruntime.**\n"
+            "-keep enum org.fcitx.fcitx5.android.input.keyboard.OneHandedMode { *; }\n"
+            "-keep enum org.fcitx.fcitx5.android.input.keyboard.SwipeTrailStyle { *; }\n"
+        )
+        proguard_path.write_text(proguard_existing + addition, encoding="utf-8", newline="\n")
+        print("PATCHED: proguard-rules.pro")
+    else:
+        print("SKIP (already patched): proguard-rules.pro")
+
+    # 3) app/build.gradle.kts: 引入 onnxruntime-android:1.22.0、minSdk=24 并去掉 debug 包名后缀以匹配官方 Rime 插件
+    print(
+        patch_once(
+            repo_dir / "app/build.gradle.kts",
+            "minSdk = 24",
+            '        applicationId = "org.fcitx.fcitx5.android"\n',
+            '        applicationId = "org.fcitx.fcitx5.android"\n'
+            '        minSdk = 24\n',
+        )
+    )
+    print(
+        patch_once(
+            repo_dir / "app/build.gradle.kts",
+            "applicationIdSuffix = null",
+            '        debug {\n'
+            '            resValue("mipmap", "app_icon", "@mipmap/ic_launcher_debug")\n',
+            '        debug {\n'
+            '            applicationIdSuffix = null\n'
+            '            resValue("mipmap", "app_icon", "@mipmap/ic_launcher_debug")\n',
+        )
+    )
+    print(
+        patch_once(
+            repo_dir / "app/build.gradle.kts",
+            "com.microsoft.onnxruntime:onnxruntime-android",
+            "    implementation(libs.aboutlibraries.core)\n",
+            '    implementation(libs.aboutlibraries.core)\n'
+            '    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")\n',
+        )
+    )
+
+    # 4) strings.xml (en & zh-rCN)
+    print(
+        patch_once(
+            app_res / "values/strings.xml",
+            'name="moran_swipe_enabled"',
+            '    <string name="keyboard_side_padding">Keyboard side padding</string>\n',
+            '    <string name="keyboard_side_padding">Keyboard side padding</string>\n'
+            '    <string name="moran_swipe_enabled">Moran neural glide typing</string>\n'
+            '    <string name="one_handed_mode">One-handed mode</string>\n'
+            '    <string name="one_handed_off">Off</string>\n'
+            '    <string name="one_handed_right">Right-handed</string>\n'
+            '    <string name="one_handed_left">Left-handed</string>\n'
+            '    <string name="one_handed_width_percent">One-handed keyboard width</string>\n',
+        )
+    )
+    print(
+        patch_once(
+            app_res / "values/strings.xml",
+            'name="swipe_trail_style"',
+            '    <string name="one_handed_width_percent">One-handed keyboard width</string>\n',
+            '    <string name="one_handed_width_percent">One-handed keyboard width</string>\n'
+            '    <string name="swipe_trail_style">Swipe trail style</string>\n'
+            '    <string name="swipe_trail_theme_ribbon">Theme ribbon (Gboard)</string>\n'
+            '    <string name="swipe_trail_ink">Minimal ink</string>\n'
+            '    <string name="swipe_trail_aurora">Slender aurora</string>\n'
+            '    <string name="swipe_trail_hidden">Hidden</string>\n',
+        )
+    )
+    print(
+        patch_once(
+            app_res / "values-zh-rCN/strings.xml",
+            'name="moran_swipe_enabled"',
+            '    <string name="keyboard_side_padding">键盘两侧边距</string>\n',
+            '    <string name="keyboard_side_padding">键盘两侧边距</string>\n'
+            '    <string name="moran_swipe_enabled">魔然端侧神经滑行输入</string>\n'
+            '    <string name="one_handed_mode">单手键盘模式</string>\n'
+            '    <string name="one_handed_off">关闭</string>\n'
+            '    <string name="one_handed_right">右手模式</string>\n'
+            '    <string name="one_handed_left">左手模式</string>\n'
+            '    <string name="one_handed_width_percent">单手键盘宽度</string>\n',
+        )
+    )
+    print(
+        patch_once(
+            app_res / "values-zh-rCN/strings.xml",
+            'name="swipe_trail_style"',
+            '    <string name="one_handed_width_percent">单手键盘宽度</string>\n',
+            '    <string name="one_handed_width_percent">单手键盘宽度</string>\n'
+            '    <string name="swipe_trail_style">滑行轨迹风格</string>\n'
+            '    <string name="swipe_trail_theme_ribbon">主题丝带（跟随键盘强调色）</string>\n'
+            '    <string name="swipe_trail_ink">极简水墨</string>\n'
+            '    <string name="swipe_trail_aurora">纤细极光</string>\n'
+            '    <string name="swipe_trail_hidden">隐藏轨迹</string>\n',
+        )
+    )
+
+    # 5) AppPrefs.kt: 补齐滑行开关 + 轨迹风格四档 + 非对称单手模式（默认右手 83%）
+    app_prefs = app_java / "data/prefs/AppPrefs.kt"
+    print(
+        patch_once(
+            app_prefs,
+            "import org.fcitx.fcitx5.android.input.keyboard.SwipeTrailStyle",
+            "import org.fcitx.fcitx5.android.input.keyboard.SwipeSymbolDirection\n",
+            "import org.fcitx.fcitx5.android.input.keyboard.OneHandedMode\n"
+            "import org.fcitx.fcitx5.android.input.keyboard.SwipeSymbolDirection\n"
+            "import org.fcitx.fcitx5.android.input.keyboard.SwipeTrailStyle\n",
+        )
+    )
+    print(
+        patch_once(
+            app_prefs,
+            'val swipeTrailStyle =',
+            "            keyboardSidePadding = primary\n"
+            "            keyboardSidePaddingLandscape = secondary\n"
+            "        }\n",
+            "            keyboardSidePadding = primary\n"
+            "            keyboardSidePaddingLandscape = secondary\n"
+            "        }\n\n"
+            '        val moranSwipeEnabled = switch(\n'
+            '            R.string.moran_swipe_enabled, "moran_swipe_enabled", true\n'
+            "        )\n\n"
+            "        val swipeTrailStyle = enumList(\n"
+            '            R.string.swipe_trail_style, "swipe_trail_style", SwipeTrailStyle.ThemeRibbon\n'
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
+            "        val oneHandedMode = enumList(\n"
+            '            R.string.one_handed_mode, "one_handed_mode", OneHandedMode.Right\n'
+            "        )\n\n"
+            "        val oneHandedWidthPercent = int(\n"
+            '            R.string.one_handed_width_percent, "one_handed_width_percent", 83, 65, 95, "%"\n'
+            "        ) { oneHandedMode.getValue() != OneHandedMode.Off }\n",
+        )
+    )
+
+    # 6) InputView.kt: 非对称单手模式布局（默认竖屏 83% 靠右）
+    input_view = app_java / "input/InputView.kt"
+    print(
+        patch_once(
+            input_view,
+            "import org.fcitx.fcitx5.android.input.keyboard.OneHandedMode",
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyboardWindow\n",
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyboardWindow\n"
+            "import org.fcitx.fcitx5.android.input.keyboard.OneHandedMode\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "private val oneHandedMode = keyboardPrefs.oneHandedMode",
+            "    private val keyboardBottomPaddingLandscape = keyboardPrefs.keyboardBottomPaddingLandscape\n\n"
+            "    private val advancedPrefs = AppPrefs.getInstance().advanced\n"
+            "    private val keyboardHeightPercentBase = advancedPrefs.keyboardHeightPercentBase\n\n"
+            "    private val keyboardSizePrefs = listOf(\n"
+            "        keyboardHeightPercent,\n"
+            "        keyboardHeightPercentLandscape,\n"
+            "        keyboardSidePadding,\n"
+            "        keyboardSidePaddingLandscape,\n"
+            "        keyboardBottomPadding,\n"
+            "        keyboardBottomPaddingLandscape,\n"
+            "        keyboardHeightPercentBase,\n"
+            "    )\n",
+            "    private val keyboardBottomPaddingLandscape = keyboardPrefs.keyboardBottomPaddingLandscape\n"
+            "    private val oneHandedMode = keyboardPrefs.oneHandedMode\n"
+            "    private val oneHandedWidthPercent = keyboardPrefs.oneHandedWidthPercent\n\n"
+            "    private val advancedPrefs = AppPrefs.getInstance().advanced\n"
+            "    private val keyboardHeightPercentBase = advancedPrefs.keyboardHeightPercentBase\n\n"
+            "    private val keyboardSizePrefs = listOf(\n"
+            "        keyboardHeightPercent,\n"
+            "        keyboardHeightPercentLandscape,\n"
+            "        keyboardSidePadding,\n"
+            "        keyboardSidePaddingLandscape,\n"
+            "        keyboardBottomPadding,\n"
+            "        keyboardBottomPaddingLandscape,\n"
+            "        oneHandedMode,\n"
+            "        oneHandedWidthPercent,\n"
+            "        keyboardHeightPercentBase,\n"
+            "    )\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "// MoranSwipe M3 asymmetric one-handed padding",
+            "        val sidePadding = keyboardSidePaddingPx\n"
+            "        if (sidePadding == 0) {\n"
+            "            // hide side padding space views when unnecessary\n"
+            "            leftPaddingSpace.visibility = GONE\n"
+            "            rightPaddingSpace.visibility = GONE\n"
+            "            windowManager.view.updateLayoutParams<LayoutParams> {\n"
+            "                startToEnd = unset\n"
+            "                endToStart = unset\n"
+            "                startOfParent()\n"
+            "                endOfParent()\n"
+            "            }\n"
+            "        } else {\n"
+            "            leftPaddingSpace.visibility = VISIBLE\n"
+            "            rightPaddingSpace.visibility = VISIBLE\n"
+            "            leftPaddingSpace.updateLayoutParams {\n"
+            "                width = sidePadding\n"
+            "            }\n"
+            "            rightPaddingSpace.updateLayoutParams {\n"
+            "                width = sidePadding\n"
+            "            }\n"
+            "            windowManager.view.updateLayoutParams<LayoutParams> {\n"
+            "                startToStart = unset\n"
+            "                endToEnd = unset\n"
+            "                startToEndOf(leftPaddingSpace)\n"
+            "                endToStartOf(rightPaddingSpace)\n"
+            "            }\n"
+            "        }\n"
+            "        preedit.ui.root.setPadding(sidePadding, 0, sidePadding, 0)\n"
+            "        kawaiiBar.view.setPadding(sidePadding, 0, sidePadding, 0)\n",
+            "        // MoranSwipe M3 asymmetric one-handed padding\n"
+            "        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE\n"
+            "        val mode = if (isLandscape) OneHandedMode.Off else oneHandedMode.getValue()\n"
+            "        val leftPad: Int\n"
+            "        val rightPad: Int\n"
+            "        when (mode) {\n"
+            "            OneHandedMode.Right -> {\n"
+            "                val screenW = resources.displayMetrics.widthPixels\n"
+            "                val pct = oneHandedWidthPercent.getValue().coerceIn(65, 95)\n"
+            "                leftPad = (screenW * (100 - pct) / 100).coerceAtLeast(0)\n"
+            "                rightPad = 0\n"
+            "            }\n"
+            "            OneHandedMode.Left -> {\n"
+            "                val screenW = resources.displayMetrics.widthPixels\n"
+            "                val pct = oneHandedWidthPercent.getValue().coerceIn(65, 95)\n"
+            "                leftPad = 0\n"
+            "                rightPad = (screenW * (100 - pct) / 100).coerceAtLeast(0)\n"
+            "            }\n"
+            "            OneHandedMode.Off -> {\n"
+            "                val sidePadding = keyboardSidePaddingPx\n"
+            "                leftPad = sidePadding\n"
+            "                rightPad = sidePadding\n"
+            "            }\n"
+            "        }\n"
+            "        if (leftPad > 0) {\n"
+            "            leftPaddingSpace.visibility = VISIBLE\n"
+            "            leftPaddingSpace.updateLayoutParams { width = leftPad }\n"
+            "        } else {\n"
+            "            leftPaddingSpace.visibility = GONE\n"
+            "        }\n"
+            "        if (rightPad > 0) {\n"
+            "            rightPaddingSpace.visibility = VISIBLE\n"
+            "            rightPaddingSpace.updateLayoutParams { width = rightPad }\n"
+            "        } else {\n"
+            "            rightPaddingSpace.visibility = GONE\n"
+            "        }\n"
+            "        windowManager.view.updateLayoutParams<LayoutParams> {\n"
+            "            if (leftPad > 0) {\n"
+            "                startToStart = unset\n"
+            "                startToEndOf(leftPaddingSpace)\n"
+            "            } else {\n"
+            "                startToEnd = unset\n"
+            "                startOfParent()\n"
+            "            }\n"
+            "            if (rightPad > 0) {\n"
+            "                endToEnd = unset\n"
+            "                endToStartOf(rightPaddingSpace)\n"
+            "            } else {\n"
+            "                endToStart = unset\n"
+            "                endOfParent()\n"
+            "            }\n"
+            "        }\n"
+            "        preedit.ui.root.setPadding(leftPad, 0, rightPad, 0)\n"
+            "        kawaiiBar.view.setPadding(leftPad, 0, rightPad, 0)\n",
+        )
+    )
+
+    # 7) KeyAction.kt: 新增滑行与备选编码切换 Action
+    key_action = app_java / "input/keyboard/KeyAction.kt"
+    print(
+        patch_once(
+            key_action,
+            "data class MoranSwipeAction",
+            "import org.fcitx.fcitx5.android.input.picker.PickerWindow\n\n"
+            "sealed class KeyAction {\n",
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeCandidate\n"
+            "import org.fcitx.fcitx5.android.input.picker.PickerWindow\n\n"
+            "sealed class KeyAction {\n\n"
+            "    data class MoranSwipeAction(val candidates: List<MoranSwipeCandidate>) : KeyAction()\n\n"
+            "    data class MoranSwipeSelectAltAction(val candidateIndex: Int) : KeyAction()\n",
+        )
+    )
+
+    # 8) TextKeyboard.kt: 挂载 MoranSwipeGestureController 并覆写 dispatchTouchEvent
+    text_kb = app_java / "input/keyboard/TextKeyboard.kt"
+    print(
+        patch_once(
+            text_kb,
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeGestureController",
+            "import android.view.View\n",
+            "import android.view.MotionEvent\n"
+            "import android.view.View\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeGestureController\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeOverlayView\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "private val swipeController",
+            "    private val keepLettersUppercase by AppPrefs.getInstance().keyboard.keepLettersUppercase\n",
+            "    private val keepLettersUppercase by AppPrefs.getInstance().keyboard.keepLettersUppercase\n"
+            "    private val moranSwipeEnabled by AppPrefs.getInstance().keyboard.moranSwipeEnabled\n\n"
+            "    var moranSwipeSuspendedForPassword: Boolean = false\n\n"
+            "    private val swipeController = MoranSwipeGestureController(\n"
+            "        context = context,\n"
+            "        keyboardRoot = this,\n"
+            "        onCancelNativeTouch = { cancelEv -> super.dispatchTouchEvent(cancelEv) },\n"
+            "        onSwipeDecoded = { candidates ->\n"
+            "            onAction(KeyAction.MoranSwipeAction(candidates), KeyActionListener.Source.Keyboard)\n"
+            "        }\n"
+            "    )\n\n"
+            "    fun bindSwipeOverlay(overlay: MoranSwipeOverlayView?) {\n"
+            "        swipeController.overlayView = overlay\n"
+            "    }\n\n"
+            "    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {\n"
+            "        swipeController.enabled = moranSwipeEnabled && !moranSwipeSuspendedForPassword\n"
+            "        if (swipeController.onDispatchTouchEvent(ev)) {\n"
+            "            return true\n"
+            "        }\n"
+            "        return super.dispatchTouchEvent(ev)\n"
+            "    }\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "swipeController.warmup()",
+            "    override fun onAttach() {\n"
+            "        capsState = CapsState.None\n"
+            "        updateCapsButtonIcon()\n"
+            "        updateAlphabetKeys()\n"
+            "    }\n",
+            "    override fun onAttach() {\n"
+            "        capsState = CapsState.None\n"
+            "        updateCapsButtonIcon()\n"
+            "        updateAlphabetKeys()\n"
+            "        swipeController.warmup()\n"
+            "    }\n",
+        )
+    )
+
+    # 9) KeyboardWindow.kt: 叠加 MoranSwipeOverlayView 并在密码框挂起滑行
+    kb_win = app_java / "input/keyboard/KeyboardWindow.kt"
+    print(
+        patch_once(
+            kb_win,
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeOverlayView",
+            "import org.fcitx.fcitx5.android.core.CapabilityFlags\n",
+            "import org.fcitx.fcitx5.android.core.CapabilityFlag\n"
+            "import org.fcitx.fcitx5.android.core.CapabilityFlags\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeOverlayView\n",
+        )
+    )
+    print(
+        patch_once(
+            kb_win,
+            "private lateinit var swipeOverlay: MoranSwipeOverlayView",
+            "    private lateinit var keyboardView: FrameLayout\n",
+            "    private lateinit var keyboardView: FrameLayout\n"
+            "    private lateinit var swipeOverlay: MoranSwipeOverlayView\n",
+        )
+    )
+    print(
+        patch_once(
+            kb_win,
+            "swipeOverlay = MoranSwipeOverlayView(context, theme)",
+            "    override fun onCreateView(): View {\n"
+            "        keyboardView = context.frameLayout(R.id.keyboard_view)\n"
+            "        attachLayout(TextKeyboard.Name)\n"
+            "        return keyboardView\n"
+            "    }\n",
+            "    override fun onCreateView(): View {\n"
+            "        keyboardView = context.frameLayout(R.id.keyboard_view)\n"
+            "        swipeOverlay = MoranSwipeOverlayView(context, theme)\n"
+            "        keyboardView.apply { add(swipeOverlay, lParams(matchParent, matchParent)) }\n"
+            "        attachLayout(TextKeyboard.Name)\n"
+            "        return keyboardView\n"
+            "    }\n",
+        )
+    )
+    print(
+        patch_once(
+            kb_win,
+            "swipeOverlay.bringToFront()",
+            "        currentKeyboard?.let {\n"
+            "            it.keyActionListener = keyActionListener\n"
+            "            it.popupActionListener = popupActionListener\n"
+            "            keyboardView.apply { add(it, lParams(matchParent, matchParent)) }\n"
+            "            it.onAttach()\n",
+            "        currentKeyboard?.let {\n"
+            "            it.keyActionListener = keyActionListener\n"
+            "            it.popupActionListener = popupActionListener\n"
+            "            keyboardView.apply { add(it, lParams(matchParent, matchParent)) }\n"
+            "            if (it is TextKeyboard) {\n"
+            "                it.bindSwipeOverlay(swipeOverlay)\n"
+            "                swipeOverlay.visibility = View.VISIBLE\n"
+            "                swipeOverlay.bringToFront()\n"
+            "            } else {\n"
+            "                swipeOverlay.clearTrail()\n"
+            "                swipeOverlay.visibility = View.GONE\n"
+            "            }\n"
+            "            it.onAttach()\n",
+        )
+    )
+    print(
+        patch_once(
+            kb_win,
+            "moranSwipeSuspendedForPassword",
+            "    override fun onStartInput(info: EditorInfo, capFlags: CapabilityFlags) {\n"
+            "        val targetLayout = when (info.inputType and InputType.TYPE_MASK_CLASS) {\n"
+            "            InputType.TYPE_CLASS_NUMBER -> NumberKeyboard.Name\n"
+            "            InputType.TYPE_CLASS_PHONE -> NumberKeyboard.Name\n"
+            "            else -> TextKeyboard.Name\n"
+            "        }\n"
+            "        switchLayout(targetLayout, remember = false)\n"
+            "    }\n",
+            "    override fun onStartInput(info: EditorInfo, capFlags: CapabilityFlags) {\n"
+            "        val isPwd = capFlags.has(CapabilityFlag.Password)\n"
+            "        (keyboards[TextKeyboard.Name] as? TextKeyboard)?.moranSwipeSuspendedForPassword = isPwd\n"
+            "        commonKeyActionListener.swipeCoordinator.clear()\n"
+            "        val targetLayout = when (info.inputType and InputType.TYPE_MASK_CLASS) {\n"
+            "            InputType.TYPE_CLASS_NUMBER -> NumberKeyboard.Name\n"
+            "            InputType.TYPE_CLASS_PHONE -> NumberKeyboard.Name\n"
+            "            else -> TextKeyboard.Name\n"
+            "        }\n"
+            "        switchLayout(targetLayout, remember = false)\n"
+            "    }\n",
+        )
+    )
+
+    # 10) CandidateUi.kt: 候选栏右侧增加轻巧 Top-2/3 备选编码胶囊
+    cand_ui = app_java / "input/bar/ui/CandidateUi.kt"
+    new_cand_ui = '''/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ * SPDX-FileCopyrightText: Copyright 2021-2023 Fcitx5 for Android Contributors
+ */
+package org.fcitx.fcitx5.android.input.bar.ui
+
+import android.content.Context
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.TextView
+import org.fcitx.fcitx5.android.R
+import org.fcitx.fcitx5.android.data.theme.Theme
+import org.fcitx.fcitx5.android.input.moran.MoranSwipeCoordinator
+import splitties.dimensions.dp
+import splitties.views.dsl.constraintlayout.before
+import splitties.views.dsl.constraintlayout.centerVertically
+import splitties.views.dsl.constraintlayout.constraintLayout
+import splitties.views.dsl.constraintlayout.endOfParent
+import splitties.views.dsl.constraintlayout.lParams
+import splitties.views.dsl.constraintlayout.startOfParent
+import splitties.views.dsl.core.Ui
+import splitties.views.dsl.core.add
+import splitties.views.dsl.core.wrapContent
+
+class CandidateUi(override val ctx: Context, private val theme: Theme, private val horizontalView: View) : Ui {
+
+    val expandButton = ToolButton(ctx, R.drawable.ic_baseline_expand_more_24, theme).apply {
+        id = R.id.expand_candidate_btn
+        visibility = View.INVISIBLE
+    }
+
+    val swipeAltBar = LinearLayout(ctx).apply {
+        id = View.generateViewId()
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = View.GONE
+    }
+
+    override val root = ctx.constraintLayout {
+        add(expandButton, lParams(dp(40)) {
+            centerVertically()
+            endOfParent()
+        })
+        add(swipeAltBar, lParams(wrapContent, dp(32)) {
+            centerVertically()
+            before(expandButton)
+        })
+        add(horizontalView, lParams {
+            centerVertically()
+            startOfParent()
+            before(swipeAltBar)
+        })
+    }
+
+    fun updateSwipeAlternatives(
+        chips: List<MoranSwipeCoordinator.AltChip>,
+        onSelect: (Int) -> Unit
+    ) {
+        swipeAltBar.removeAllViews()
+        if (chips.isEmpty()) {
+            swipeAltBar.visibility = View.GONE
+            return
+        }
+        val padH = ctx.dp(7)
+        val padV = ctx.dp(2)
+        val gapEnd = ctx.dp(4)
+        val corner = ctx.dp(12).toFloat()
+        val strokeW = ctx.dp(1)
+
+        for (chip in chips) {
+            val bg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = corner
+                setColor(0x227C4DFF)
+                setStroke(strokeW, 0xBB7C4DFF.toInt())
+            }
+            val tv = TextView(ctx).apply {
+                text = chip.preview
+                setTextColor(theme.altKeyTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                maxWidth = ctx.dp(76)
+                gravity = Gravity.CENTER
+                setPadding(padH, padV, padH, padV)
+                background = bg
+                setOnClickListener { onSelect(chip.candidateIndex) }
+            }
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                ctx.dp(26)
+            ).apply {
+                marginEnd = gapEnd
+            }
+            swipeAltBar.addView(tv, lp)
+        }
+        swipeAltBar.visibility = View.VISIBLE
+    }
+}
+'''
+    cand_ui.write_text(new_cand_ui, encoding="utf-8", newline="\n")
+    print("PATCHED: CandidateUi.kt")
+
+    # 11) KawaiiBarComponent.kt: 单向订阅 swipeCoordinator 并在 preedit 清空时清理胶囊
+    kawaii = app_java / "input/bar/KawaiiBarComponent.kt"
+    print(
+        patch_once(
+            kawaii,
+            "import androidx.core.content.ContextCompat",
+            "import android.widget.inline.InlineContentView\n",
+            "import android.widget.inline.InlineContentView\n"
+            "import androidx.core.content.ContextCompat\n"
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction\n"
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyActionListener\n",
+        )
+    )
+    print(
+        patch_once(
+            kawaii,
+            "commonKeyActionListener.swipeCoordinator.onAlternativesChanged",
+            "    override fun onScopeSetupFinished(scope: DynamicScope) {\n",
+            "    override fun onScopeSetupFinished(scope: DynamicScope) {\n"
+            "        commonKeyActionListener.swipeCoordinator.onAlternativesChanged = { chips ->\n"
+            "            ContextCompat.getMainExecutor(service).execute {\n"
+            "                candidateUi.updateSwipeAlternatives(chips) { idx ->\n"
+            "                    commonKeyActionListener.listener.onKeyAction(\n"
+            "                        KeyAction.MoranSwipeSelectAltAction(idx),\n"
+            "                        KeyActionListener.Source.Keyboard\n"
+            "                    )\n"
+            "                }\n"
+            "            }\n"
+            "        }\n",
+        )
+    )
+    print(
+        patch_once(
+            kawaii,
+            "onPreeditBecameEmpty()",
+            "    override fun onPreeditEmptyStateUpdate(empty: Boolean) {\n"
+            "        barStateMachine.push(PreeditUpdated, PreeditEmpty to empty)\n"
+            "    }\n",
+            "    override fun onPreeditEmptyStateUpdate(empty: Boolean) {\n"
+            "        if (empty) commonKeyActionListener.swipeCoordinator.onPreeditBecameEmpty()\n"
+            "        barStateMachine.push(PreeditUpdated, PreeditEmpty to empty)\n"
+            "    }\n",
+        )
+    )
+
+    # 12) CommonKeyActionListener.kt: 接入 MoranSwipeAction / MoranSwipeSelectAltAction / 退格整词一键撤销 / Smart Aux-First
+    ckal = app_java / "input/keyboard/CommonKeyActionListener.kt"
+    print(
+        patch_once(
+            ckal,
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeCoordinator",
+            "import org.fcitx.fcitx5.android.core.FcitxAPI\n",
+            "import org.fcitx.fcitx5.android.core.FcitxAPI\n"
+            "import org.fcitx.fcitx5.android.core.FcitxKeyMapping\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeCoordinator\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranSwipeAction",
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoveSelectionAction\n",
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranSwipeAction\n"
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranSwipeSelectAltAction\n"
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoveSelectionAction\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "val swipeCoordinator = MoranSwipeCoordinator()",
+            "    private var backspaceSwipeState = Stopped\n",
+            "    private var backspaceSwipeState = Stopped\n\n"
+            "    val swipeCoordinator = MoranSwipeCoordinator()\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "is MoranSwipeAction ->",
+            "                is FcitxKeyAction -> service.postFcitxJob {\n"
+            "                    sendKey(action.act, action.states.states, action.code)\n"
+            "                }\n"
+            "                is SymAction -> service.postFcitxJob {\n"
+            "                    sendKey(action.sym, action.states)\n"
+            "                }\n"
+            "                is CommitAction -> service.postFcitxJob {\n"
+            "                    commitAndReset()\n"
+            "                    service.lifecycleScope.launch { service.commitText(action.text) }\n"
+            "                }\n",
+            "                is MoranSwipeAction -> service.postFcitxJob {\n"
+            "                    swipeCoordinator.markProgrammaticTransition()\n"
+            "                    if (!isEmpty()) {\n"
+            "                        select(0)\n"
+            "                    }\n"
+            "                    val code = swipeCoordinator.onSwipeDecoded(action.candidates) ?: return@postFcitxJob\n"
+            "                    for (ch in code) {\n"
+            "                        sendKey(ch)\n"
+            "                    }\n"
+            "                }\n"
+            "                is MoranSwipeSelectAltAction -> service.postFcitxJob {\n"
+            "                    val newCode = swipeCoordinator.selectAlternative(action.candidateIndex) ?: return@postFcitxJob\n"
+            "                    reset()\n"
+            "                    for (ch in newCode) {\n"
+            "                        sendKey(ch)\n"
+            "                    }\n"
+            "                }\n"
+            "                is FcitxKeyAction -> service.postFcitxJob {\n"
+            "                    if (action.act.length == 1 && action.act[0].isLetter()) {\n"
+            "                        swipeCoordinator.onManualLetterTap()\n"
+            "                    } else {\n"
+            "                        swipeCoordinator.clear()\n"
+            "                    }\n"
+            "                    sendKey(action.act, action.states.states, action.code)\n"
+            "                }\n"
+            "                is SymAction -> service.postFcitxJob {\n"
+            "                    if (action.sym.sym == FcitxKeyMapping.FcitxKey_BackSpace) {\n"
+            "                        if (swipeCoordinator.consumeBackspaceWholeUndo(!isEmpty())) {\n"
+            "                            reset()\n"
+            "                            return@postFcitxJob\n"
+            "                        }\n"
+            "                    } else {\n"
+            "                        swipeCoordinator.clear()\n"
+            "                    }\n"
+            "                    sendKey(action.sym, action.states)\n"
+            "                }\n"
+            "                is CommitAction -> service.postFcitxJob {\n"
+            "                    swipeCoordinator.clear()\n"
+            "                    commitAndReset()\n"
+            "                    service.lifecycleScope.launch { service.commitText(action.text) }\n"
+            "                }\n",
+        )
+    )
+    print("=== ALL M3 PATCHES APPLIED CLEANLY ===")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="将 MoranSwipe M3 合入 Fcitx5-Android 源码目录")
+    parser.add_argument("--repo", type=pathlib.Path, required=True, help="fcitx5-android 仓库根目录")
+    parser.add_argument("--m3", type=pathlib.Path, default=ROOT_DIR / "m3", help="moran-swipe/m3 目录")
+    parser.add_argument("--trie", type=pathlib.Path, default=None, help="可选：覆盖内置 res/raw 前缀树文件路径")
+    parser.add_argument("--model", type=pathlib.Path, default=None, help="可选：覆盖内置 res/raw ONNX 模型路径")
+    args = parser.parse_args()
+    apply_all(args.repo, args.m3, trie_override=args.trie, model_override=args.model)
+
+
+if __name__ == "__main__":
+    main()

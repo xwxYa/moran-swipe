@@ -1,0 +1,364 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ * MoranSwipe M3 — MRTRIE01 紧凑全量魔然二进制前缀树 + CTC Beam Search + 2D 拇指畸变场软重排
+ * 严格 1:1 对齐 m3/build_trie_v3.py:BinaryMoranTrieDecoder
+ */
+package org.fcitx.fcitx5.android.input.moran
+
+import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.exp
+import kotlin.math.hypot
+import kotlin.math.ln1p
+import kotlin.math.max
+import kotlin.math.min
+
+data class MoranSwipeCandidate(
+    val code: String,
+    val preview: String,
+    val score: Double,
+    val ctcScore: Double,
+    val flags: Int
+)
+
+class MoranBinaryTrie private constructor(
+    val numNodes: Int,
+    val numEdges: Int,
+    val numCodes: Int,
+    val thumbWx: DoubleArray,
+    val thumbWy: DoubleArray,
+    private val edgeStart: IntArray,
+    private val edgeCount: ByteArray,
+    private val entryFlags: ByteArray,
+    private val previewLen: ShortArray,
+    private val topLogW: FloatArray,
+    private val maxLogW: FloatArray,
+    private val previewOff: IntArray,
+    private val edges: IntArray,
+    private val strPool: ByteArray
+) {
+    companion object {
+        private val MAGIC = "MRTRIE01".toByteArray(Charsets.US_ASCII)
+        private const val HEADER_SIZE = 56
+        private const val NODE_SIZE = 16
+
+        const val ENTRY_HAS_CODE = 0x80
+        const val FLAG_FIXED = 1
+        const val FLAG_FLY = 2
+        const val FLAG_MULTI = 4
+        const val FLAG_EXTRA = 8
+        const val FLAG_CHAR_AUX = 16
+        const val FLAG_SHORT4 = 32
+
+        private const val NEG_INF = -1e30
+        private const val LETTERS = "abcdefghijklmnopqrstuvwxyz"
+
+        fun load(bytes: ByteArray): MoranBinaryTrie {
+            require(bytes.size >= HEADER_SIZE) { "MRTRIE01 truncated header: ${bytes.size}" }
+            for (i in MAGIC.indices) {
+                require(bytes[i] == MAGIC[i]) { "Invalid MRTRIE01 magic" }
+            }
+            val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            bb.position(8)
+            val numNodes = bb.int
+            val numEdges = bb.int
+            val numCodes = bb.int
+            val strBytes = bb.int
+            bb.int // reserved 0
+            bb.int // reserved 1
+            val thumbWx = doubleArrayOf(bb.float.toDouble(), bb.float.toDouble(), bb.float.toDouble())
+            val thumbWy = doubleArrayOf(bb.float.toDouble(), bb.float.toDouble(), bb.float.toDouble())
+
+            val edgeStart = IntArray(numNodes)
+            val edgeCount = ByteArray(numNodes)
+            val entryFlags = ByteArray(numNodes)
+            val previewLen = ShortArray(numNodes)
+            val topLogW = FloatArray(numNodes)
+            val maxLogW = FloatArray(numNodes)
+            val previewOff = IntArray(numNodes)
+
+            for (i in 0 until numNodes) {
+                edgeStart[i] = bb.int
+                edgeCount[i] = bb.get()
+                entryFlags[i] = bb.get()
+                previewLen[i] = bb.short
+                val tq = bb.short.toInt() and 0xFFFF
+                val mq = bb.short.toInt() and 0xFFFF
+                topLogW[i] = tq * 0.001f
+                maxLogW[i] = mq * 0.001f
+                previewOff[i] = bb.int
+            }
+
+            val edges = IntArray(numEdges)
+            for (i in 0 until numEdges) {
+                edges[i] = bb.int
+            }
+
+            val strPool = ByteArray(strBytes)
+            bb.get(strPool)
+
+            return MoranBinaryTrie(
+                numNodes = numNodes,
+                numEdges = numEdges,
+                numCodes = numCodes,
+                thumbWx = thumbWx,
+                thumbWy = thumbWy,
+                edgeStart = edgeStart,
+                edgeCount = edgeCount,
+                entryFlags = entryFlags,
+                previewLen = previewLen,
+                topLogW = topLogW,
+                maxLogW = maxLogW,
+                previewOff = previewOff,
+                edges = edges,
+                strPool = strPool
+            )
+        }
+
+        fun load(stream: InputStream): MoranBinaryTrie = load(stream.readBytes())
+
+        private fun logAddExp(a: Double, b: Double): Double {
+            if (a <= NEG_INF * 0.5) return b
+            if (b <= NEG_INF * 0.5) return a
+            return if (a > b) a + ln1p(exp(b - a)) else b + ln1p(exp(a - b))
+        }
+    }
+
+    private class BeamState(
+        val nid: Int,
+        var pb: Double,
+        var pnb: Double,
+        val lastC: Int,
+        val code: String
+    )
+
+    fun findChild(nodeId: Int, charIdx: Int): Int {
+        val start = edgeStart[nodeId]
+        val count = edgeCount[nodeId].toInt() and 0xFF
+        var lo = start
+        var hi = start + count - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val packed = edges[mid]
+            val c = packed ushr 24
+            if (c == charIdx) return packed and 0xFFFFFF
+            if (c < charIdx) lo = mid + 1 else hi = mid - 1
+        }
+        return -1
+    }
+
+    fun lookupPreview(code: String): String? {
+        var nid = 0
+        for (ch in code) {
+            val idx = ch - 'a'
+            if (idx !in 0..25) return null
+            nid = findChild(nid, idx)
+            if (nid < 0) return null
+        }
+        val ef = entryFlags[nid].toInt() and 0xFF
+        if ((ef and ENTRY_HAS_CODE) == 0) return null
+        return decodePreview(nid, code)
+    }
+
+    private fun decodePreview(nid: Int, fallback: String): String {
+        val pl = previewLen[nid].toInt() and 0xFFFF
+        if (pl <= 0) return fallback
+        val po = previewOff[nid]
+        return String(strPool, po, pl, Charsets.UTF_8)
+    }
+
+    /**
+     * 对 [seqLen * vocabSize] 行主序对数发射概率执行 Trie 掩码 CTC Beam Search + 2D 畸变场软重排。
+     */
+    fun decode(
+        logEmissions: FloatArray,
+        seqLen: Int = 64,
+        vocabSize: Int = 27,
+        startX: Double = Double.NaN,
+        startY: Double = Double.NaN,
+        endX: Double = Double.NaN,
+        endY: Double = Double.NaN,
+        keyCenters: DoubleArray? = null,
+        beamWidth: Int = 80,
+        topK: Int = 6,
+        freqWeight: Double = 0.85,
+        fixedBonus: Double = 0.05,
+        charAuxPenalty: Double = 0.35,
+        short4Penalty: Double = 0.55,
+        endpointWeight: Double = 0.35,
+        topKCharsPerStep: Int = 10
+    ): List<MoranSwipeCandidate> {
+        val blankIdx = vocabSize - 1
+        var beams = HashMap<Int, BeamState>(beamWidth * 2)
+        beams[0] = BeamState(0, 0.0, NEG_INF, -1, "")
+
+        val order = IntArray(26)
+        val activeCharIdx = IntArray(26)
+        val activeCharLp = DoubleArray(26)
+
+        for (t in 0 until seqLen) {
+            val frameOff = t * vocabSize
+            val lpBlank = logEmissions[frameOff + blankIdx].toDouble()
+
+            // 高置信度 CTC 空白帧原地快路径（P(blank) > 98.5%）：零对象分配跳过排序与 Trie 边查找
+            if (lpBlank > -0.015) {
+                for (st in beams.values) {
+                    val pTotal = logAddExp(st.pb, st.pnb)
+                    st.pb = pTotal + lpBlank
+                    st.pnb = NEG_INF
+                }
+                continue
+            }
+
+            // 按当前帧得分降序选 topKCharsPerStep（局部插入排序，对 26 元素零分配最快）
+            for (c in 0 until 26) order[c] = c
+            for (i in 1 until 26) {
+                val cur = order[i]
+                val curScore = logEmissions[frameOff + cur]
+                var j = i - 1
+                while (j >= 0 && logEmissions[frameOff + order[j]] < curScore) {
+                    order[j + 1] = order[j]
+                    j--
+                }
+                order[j + 1] = cur
+            }
+            val kLim = min(topKCharsPerStep, 26)
+            val maxL = logEmissions[frameOff + order[0]].toDouble()
+            var nActive = 0
+            for (i in 0 until kLim) {
+                val c = order[i]
+                val lp = logEmissions[frameOff + c].toDouble()
+                if (lp >= maxL - 10.0) {
+                    activeCharIdx[nActive] = c
+                    activeCharLp[nActive] = lp
+                    nActive++
+                }
+            }
+
+            val nextBeams = HashMap<Int, BeamState>(beams.size * 3 + 16)
+
+            fun addState(nid: Int, isBlank: Boolean, v: Double, lastC: Int, codeStr: String) {
+                val st = nextBeams[nid]
+                if (st == null) {
+                    nextBeams[nid] = if (isBlank) {
+                        BeamState(nid, v, NEG_INF, lastC, codeStr)
+                    } else {
+                        BeamState(nid, NEG_INF, v, lastC, codeStr)
+                    }
+                } else {
+                    if (isBlank) {
+                        st.pb = logAddExp(st.pb, v)
+                    } else {
+                        st.pnb = logAddExp(st.pnb, v)
+                    }
+                }
+            }
+
+            for (st in beams.values) {
+                val nid = st.nid
+                val pb = st.pb
+                val pnb = st.pnb
+                val lastC = st.lastC
+                val codeStr = st.code
+                val pTotal = logAddExp(pb, pnb)
+
+                // 1) blank
+                addState(nid, true, pTotal + lpBlank, lastC, codeStr)
+
+                // 2) repeat last non-blank
+                if (lastC >= 0 && pnb > NEG_INF * 0.5) {
+                    val lpSame = logEmissions[frameOff + lastC].toDouble()
+                    addState(nid, false, pnb + lpSame, lastC, codeStr)
+                }
+
+                // 3) advance Trie edge
+                if ((edgeCount[nid].toInt() and 0xFF) == 0) continue
+                for (ai in 0 until nActive) {
+                    val cIdx = activeCharIdx[ai]
+                    val child = findChild(nid, cIdx)
+                    if (child < 0) continue
+                    val lpC = activeCharLp[ai]
+                    if (cIdx == lastC) {
+                        if (pb > NEG_INF * 0.5) {
+                            addState(child, false, pb + lpC, cIdx, codeStr + LETTERS[cIdx])
+                        }
+                    } else {
+                        addState(child, false, pTotal + lpC, cIdx, codeStr + LETTERS[cIdx])
+                    }
+                }
+            }
+
+            if (nextBeams.size > beamWidth) {
+                val scored = ArrayList<Pair<Double, BeamState>>(nextBeams.size)
+                for (st in nextBeams.values) {
+                    val ctcP = logAddExp(st.pb, st.pnb)
+                    val pruneScore = ctcP + 0.25 * freqWeight * maxLogW[st.nid].toDouble()
+                    scored.add(pruneScore to st)
+                }
+                scored.sortByDescending { it.first }
+                val pruned = HashMap<Int, BeamState>(beamWidth * 2)
+                for (i in 0 until beamWidth) {
+                    val st = scored[i].second
+                    pruned[st.nid] = st
+                }
+                beams = pruned
+            } else {
+                beams = nextBeams
+            }
+        }
+
+        val cands = ArrayList<MoranSwipeCandidate>(32)
+        for (st in beams.values) {
+            val nid = st.nid
+            val ef = entryFlags[nid].toInt() and 0xFF
+            if ((ef and ENTRY_HAS_CODE) == 0 || st.code.isEmpty()) continue
+            val ctcScore = logAddExp(st.pb, st.pnb)
+            if (ctcScore <= NEG_INF * 0.5) continue
+            val flags = ef and 0x7F
+            val fBonus = if ((flags and FLAG_FIXED) != 0) fixedBonus else 0.0
+            val auxPen = if ((flags and FLAG_CHAR_AUX) != 0 && (flags and FLAG_FIXED) == 0) charAuxPenalty else 0.0
+            val s4Pen = if ((flags and FLAG_SHORT4) != 0) short4Penalty else 0.0
+            val score = ctcScore + freqWeight * topLogW[nid].toDouble() + fBonus - auxPen - s4Pen
+            cands.add(
+                MoranSwipeCandidate(
+                    code = st.code,
+                    preview = decodePreview(nid, st.code),
+                    score = score,
+                    ctcScore = ctcScore,
+                    flags = flags
+                )
+            )
+        }
+
+        cands.sortByDescending { it.score }
+        val poolLimit = min(cands.size, max(topK, 16))
+        val pool = cands.subList(0, poolLimit)
+
+        val reranked = if (
+            endpointWeight > 0.0 &&
+            !startX.isNaN() && !startY.isNaN() && !endX.isNaN() && !endY.isNaN() &&
+            keyCenters != null && keyCenters.size >= 52 && pool.isNotEmpty()
+        ) {
+            val wx0 = thumbWx[0]; val wx1 = thumbWx[1]; val wx2 = thumbWx[2]
+            val wy0 = thumbWy[0]; val wy1 = thumbWy[1]; val wy2 = thumbWy[2]
+            pool.map { c ->
+                val i0 = c.code[0] - 'a'
+                val i1 = c.code[c.code.length - 1] - 'a'
+                val c0x = keyCenters[i0 * 2]; val c0y = keyCenters[i0 * 2 + 1]
+                val c1x = keyCenters[i1 * 2]; val c1y = keyCenters[i1 * 2 + 1]
+                val p0x = c0x + (wx0 + wx1 * c0x + wx2 * c0y)
+                val p0y = c0y + (wy0 + wy1 * c0x + wy2 * c0y)
+                val p1x = c1x + (wx0 + wx1 * c1x + wx2 * c1y)
+                val p1y = c1y + (wy0 + wy1 * c1x + wy2 * c1y)
+                val d0 = hypot((startX - p0x) / 0.09, (startY - p0y) / 0.17)
+                val d1 = hypot((endX - p1x) / 0.09, (endY - p1y) / 0.17)
+                c.copy(score = c.score - endpointWeight * (d0 + d1))
+            }.sortedByDescending { it.score }
+        } else {
+            pool
+        }
+
+        return reranked.take(topK)
+    }
+}
