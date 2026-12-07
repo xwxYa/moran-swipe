@@ -52,6 +52,9 @@ def apply_all(
         "MoranSwipeOverlayView.kt",
         "MoranSwipeCoordinator.kt",
         "MoranSwipeGestureController.kt",
+        "MoranOneHandedLayout.kt",
+        "MoranOneHandedSideBar.kt",
+        "MoranOneHandedResizeOverlayView.kt",
     ]:
         shutil.copy2(m3_root / "kotlin" / fn, moran_pkg / fn)
 
@@ -218,6 +221,16 @@ def apply_all(
     )
     print(
         patch_once(
+            app_res / "values/strings.xml",
+            'name="one_handed_horizontal_bias"',
+            '    <string name="swipe_trail_hidden">Hidden</string>\n',
+            '    <string name="swipe_trail_hidden">Hidden</string>\n'
+            '    <string name="one_handed_horizontal_bias">One-handed horizontal position</string>\n'
+            '    <string name="one_handed_resize">Resize keyboard</string>\n',
+        )
+    )
+    print(
+        patch_once(
             app_res / "values-zh-rCN/strings.xml",
             'name="moran_swipe_enabled"',
             '    <string name="keyboard_side_padding">键盘两侧边距</string>\n',
@@ -243,8 +256,18 @@ def apply_all(
             '    <string name="swipe_trail_hidden">隐藏轨迹</string>\n',
         )
     )
+    print(
+        patch_once(
+            app_res / "values-zh-rCN/strings.xml",
+            'name="one_handed_horizontal_bias"',
+            '    <string name="swipe_trail_hidden">隐藏轨迹</string>\n',
+            '    <string name="swipe_trail_hidden">隐藏轨迹</string>\n'
+            '    <string name="one_handed_horizontal_bias">单手水平偏移</string>\n'
+            '    <string name="one_handed_resize">自由调整键盘</string>\n',
+        )
+    )
 
-    # 5) AppPrefs.kt: 补齐滑行开关 + 轨迹风格四档 + 非对称单手模式（默认右手 83%）
+    # 5) AppPrefs.kt: 补齐滑行开关 + 轨迹风格四档 + 自由单手模式（宽 60..97% + 水平偏移 0..100%）
     app_prefs = app_java / "data/prefs/AppPrefs.kt"
     print(
         patch_once(
@@ -276,13 +299,120 @@ def apply_all(
             '            R.string.one_handed_mode, "one_handed_mode", OneHandedMode.Right\n'
             "        )\n\n"
             "        val oneHandedWidthPercent = int(\n"
+            '            R.string.one_handed_width_percent, "one_handed_width_percent", 83, 60, 97, "%"\n'
+            "        ) { oneHandedMode.getValue() != OneHandedMode.Off }\n\n"
+            "        val oneHandedHorizontalBias = int(\n"
+            '            R.string.one_handed_horizontal_bias, "one_handed_horizontal_bias", 100, 0, 100, "%"\n'
+            "        ) { oneHandedMode.getValue() != OneHandedMode.Off }\n",
+        )
+    )
+    # 兼容老版本补丁树：把旧 65..95 范围升到 60..97 并补 oneHandedHorizontalBias
+    print(
+        patch_once(
+            app_prefs,
+            "val oneHandedHorizontalBias =",
+            '        val oneHandedWidthPercent = int(\n'
             '            R.string.one_handed_width_percent, "one_handed_width_percent", 83, 65, 95, "%"\n'
+            "        ) { oneHandedMode.getValue() != OneHandedMode.Off }\n",
+            '        val oneHandedWidthPercent = int(\n'
+            '            R.string.one_handed_width_percent, "one_handed_width_percent", 83, 60, 97, "%"\n'
+            "        ) { oneHandedMode.getValue() != OneHandedMode.Off }\n\n"
+            "        val oneHandedHorizontalBias = int(\n"
+            '            R.string.one_handed_horizontal_bias, "one_handed_horizontal_bias", 100, 0, 100, "%"\n'
             "        ) { oneHandedMode.getValue() != OneHandedMode.Off }\n",
         )
     )
 
-    # 6) InputView.kt: 非对称单手模式布局（默认竖屏 83% 靠右）
+    # 5.5) FcitxInputMethodService.kt: 调整框激活时放开顶部 onComputeInsets，防拉高/抬升撞顶截断
+    ims_file = app_java / "input/FcitxInputMethodService.kt"
+    print(
+        patch_once(
+            ims_file,
+            "isResizeModeActive == true",
+            "        if (inputDeviceMgr.isVirtualKeyboard) {\n"
+            "            inputView?.keyboardView?.getLocationInWindow(inputViewLocation)\n"
+            "            outInsets.apply {\n"
+            "                contentTopInsets = inputViewLocation[1]\n"
+            "                visibleTopInsets = inputViewLocation[1]\n"
+            "                touchableInsets = Insets.TOUCHABLE_INSETS_VISIBLE\n"
+            "            }\n",
+            "        if (inputDeviceMgr.isVirtualKeyboard) {\n"
+            "            if (inputView?.isResizeModeActive == true) {\n"
+            "                outInsets.apply {\n"
+            "                    contentTopInsets = 0\n"
+            "                    visibleTopInsets = 0\n"
+            "                    touchableInsets = Insets.TOUCHABLE_INSETS_VISIBLE\n"
+            "                }\n"
+            "            } else {\n"
+            "                inputView?.keyboardView?.getLocationInWindow(inputViewLocation)\n"
+            "                outInsets.apply {\n"
+            "                    contentTopInsets = inputViewLocation[1]\n"
+            "                    visibleTopInsets = inputViewLocation[1]\n"
+            "                    touchableInsets = Insets.TOUCHABLE_INSETS_VISIBLE\n"
+            "                }\n"
+            "            }\n",
+        )
+    )
+
+    # 5.6) ToolButton.kt & ButtonsBarUi.kt: 顶部展开工具栏新增「自由调整键盘」入口按钮（全宽模式也能一键呼出）
+    tool_btn = app_java / "input/bar/ui/ToolButton.kt"
+    print(
+        patch_once(
+            tool_btn,
+            "fun setIconDrawable(",
+            "    fun setIcon(@DrawableRes icon: Int) {\n"
+            "        image.imageResource = icon\n"
+            "    }\n",
+            "    fun setIcon(@DrawableRes icon: Int) {\n"
+            "        image.imageResource = icon\n"
+            "    }\n\n"
+            "    fun setIconDrawable(drawable: android.graphics.drawable.Drawable) {\n"
+            "        image.imageTintList = null\n"
+            "        image.setImageDrawable(drawable)\n"
+            "    }\n",
+        )
+    )
+    btns_ui = app_java / "input/bar/ui/idle/ButtonsBarUi.kt"
+    print(
+        patch_once(
+            btns_ui,
+            "val oneHandedResizeButton =",
+            "    val clipboardButton = toolButton(R.drawable.ic_clipboard).apply {\n"
+            "        contentDescription = ctx.getString(R.string.clipboard)\n"
+            "    }\n",
+            "    val clipboardButton = toolButton(R.drawable.ic_clipboard).apply {\n"
+            "        contentDescription = ctx.getString(R.string.clipboard)\n"
+            "    }\n\n"
+            "    val oneHandedResizeButton = toolButton(R.drawable.ic_baseline_more_horiz_24).apply {\n"
+            "        contentDescription = ctx.getString(R.string.one_handed_mode)\n"
+            "        setIconDrawable(\n"
+            "            org.fcitx.fcitx5.android.input.moran.MoranVectorIconDrawable(\n"
+            "                org.fcitx.fcitx5.android.input.moran.MoranSideIconKind.ONE_HANDED_QUICK,\n"
+            "                theme.altKeyTextColor,\n"
+            "                ctx.dp(1.65f),\n"
+            "                ctx.dp(22),\n"
+            "                0.42f\n"
+            "            )\n"
+            "        )\n"
+            "    }\n",
+        )
+    )
+
+    # 6) InputView.kt: 自由单手模式 + 留白侧边三快捷按钮 + 120Hz GPU 硬件矩阵可视化调整浮层
     input_view = app_java / "input/InputView.kt"
+    print(
+        patch_once(
+            input_view,
+            "import org.fcitx.fcitx5.android.input.moran.MoranOneHandedLayout",
+            "import android.graphics.Point\n",
+            "import android.graphics.Point\n"
+            "import android.graphics.RectF\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranOneHandedLayout\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranOneHandedResizeOverlayView\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranOneHandedSideBar\n"
+            "import org.fcitx.fcitx5.android.input.moran.OneHandedGeometry\n",
+        )
+    )
     print(
         patch_once(
             input_view,
@@ -295,7 +425,40 @@ def apply_all(
     print(
         patch_once(
             input_view,
-            "private val oneHandedMode = keyboardPrefs.oneHandedMode",
+            "MoranOneHandedSideBar(",
+            "    // use clickable view as padding, so MotionEvent can be split to padding view and keyboard view\n"
+            "    private val leftPaddingSpace = view(::View) {\n"
+            "        setOnClickListener(placeholderOnClickListener)\n"
+            "    }\n"
+            "    private val rightPaddingSpace = view(::View) {\n"
+            "        setOnClickListener(placeholderOnClickListener)\n"
+            "    }\n",
+            "    // MoranSwipe M4: single-handed blank-side quick action bars (Expand / Flip / Free Resize)\n"
+            "    private val leftPaddingSpace = MoranOneHandedSideBar(\n"
+            "        context = service,\n"
+            "        theme = theme,\n"
+            "        isLeftSide = true,\n"
+            "        onExpandFull = { expandToFullWidth() },\n"
+            "        onFlipHand = { flipOneHandedSide() },\n"
+            "        onEnterResize = { enterResizeMode() }\n"
+            "    )\n"
+            "    private val rightPaddingSpace = MoranOneHandedSideBar(\n"
+            "        context = service,\n"
+            "        theme = theme,\n"
+            "        isLeftSide = false,\n"
+            "        onExpandFull = { expandToFullWidth() },\n"
+            "        onFlipHand = { flipOneHandedSide() },\n"
+            "        onEnterResize = { enterResizeMode() }\n"
+            "    )\n\n"
+            "    var isResizeModeActive: Boolean = false\n"
+            "        private set\n\n"
+            "    private var suppressSizeUpdate: Boolean = false\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "private val oneHandedHorizontalBias = keyboardPrefs.oneHandedHorizontalBias",
             "    private val keyboardBottomPaddingLandscape = keyboardPrefs.keyboardBottomPaddingLandscape\n\n"
             "    private val advancedPrefs = AppPrefs.getInstance().advanced\n"
             "    private val keyboardHeightPercentBase = advancedPrefs.keyboardHeightPercentBase\n\n"
@@ -310,7 +473,8 @@ def apply_all(
             "    )\n",
             "    private val keyboardBottomPaddingLandscape = keyboardPrefs.keyboardBottomPaddingLandscape\n"
             "    private val oneHandedMode = keyboardPrefs.oneHandedMode\n"
-            "    private val oneHandedWidthPercent = keyboardPrefs.oneHandedWidthPercent\n\n"
+            "    private val oneHandedWidthPercent = keyboardPrefs.oneHandedWidthPercent\n"
+            "    private val oneHandedHorizontalBias = keyboardPrefs.oneHandedHorizontalBias\n\n"
             "    private val advancedPrefs = AppPrefs.getInstance().advanced\n"
             "    private val keyboardHeightPercentBase = advancedPrefs.keyboardHeightPercentBase\n\n"
             "    private val keyboardSizePrefs = listOf(\n"
@@ -322,6 +486,7 @@ def apply_all(
             "        keyboardBottomPaddingLandscape,\n"
             "        oneHandedMode,\n"
             "        oneHandedWidthPercent,\n"
+            "        oneHandedHorizontalBias,\n"
             "        keyboardHeightPercentBase,\n"
             "    )\n",
         )
@@ -329,7 +494,176 @@ def apply_all(
     print(
         patch_once(
             input_view,
-            "// MoranSwipe M3 asymmetric one-handed padding",
+            "private val keyboardHeightBasePx: Int",
+            "    private val keyboardHeightPx: Int\n"
+            "        get() {\n"
+            "            val baseType = keyboardHeightPercentBase.getValue()\n"
+            "            val base = when (baseType) {\n"
+            "                DisplayMetrics -> resources.displayMetrics.heightPixels\n"
+            "                RealSize -> Point().also {\n"
+            "                    @Suppress(\"DEPRECATION\")\n"
+            "                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {\n"
+            "                        context.display\n"
+            "                    } else {\n"
+            "                        context.windowManager.defaultDisplay\n"
+            "                    }.getRealSize(it)\n"
+            "                }.y\n"
+            "            }\n"
+            "            val percent = when (resources.configuration.orientation) {\n"
+            "                Configuration.ORIENTATION_LANDSCAPE -> keyboardHeightPercentLandscape\n"
+            "                else -> keyboardHeightPercent\n"
+            "            }.getValue()\n"
+            "            Timber.d(\"keyboardHeightPx get(): baseType=${baseType}, base=${base}, percent=${percent}\")\n"
+            "            return base * percent / 100\n"
+            "        }\n",
+            "    private val keyboardHeightBasePx: Int\n"
+            "        get() {\n"
+            "            val baseType = keyboardHeightPercentBase.getValue()\n"
+            "            return when (baseType) {\n"
+            "                DisplayMetrics -> resources.displayMetrics.heightPixels\n"
+            "                RealSize -> Point().also {\n"
+            "                    @Suppress(\"DEPRECATION\")\n"
+            "                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {\n"
+            "                        context.display\n"
+            "                    } else {\n"
+            "                        context.windowManager.defaultDisplay\n"
+            "                    }.getRealSize(it)\n"
+            "                }.y\n"
+            "            }\n"
+            "        }\n\n"
+            "    private val keyboardHeightPx: Int\n"
+            "        get() {\n"
+            "            val base = keyboardHeightBasePx\n"
+            "            val percent = when (resources.configuration.orientation) {\n"
+            "                Configuration.ORIENTATION_LANDSCAPE -> keyboardHeightPercentLandscape\n"
+            "                else -> keyboardHeightPercent\n"
+            "            }.getValue()\n"
+            "            return base * percent / 100\n"
+            "        }\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "if (suppressSizeUpdate) return@OnChangeListener",
+            "    @Keep\n"
+            "    private val onKeyboardSizeChangeListener = ManagedPreferenceProvider.OnChangeListener { key ->\n"
+            "        if (keyboardSizePrefs.any { it.key == key }) {\n"
+            "            updateKeyboardSize()\n"
+            "        }\n"
+            "    }\n",
+            "    @Keep\n"
+            "    private val onKeyboardSizeChangeListener = ManagedPreferenceProvider.OnChangeListener { key ->\n"
+            "        if (suppressSizeUpdate) return@OnChangeListener\n"
+            "        if (key == oneHandedMode.key) {\n"
+            "            val m = oneHandedMode.getValue()\n"
+            "            val b = oneHandedHorizontalBias.getValue()\n"
+            "            if (m == OneHandedMode.Left && b > 50) {\n"
+            "                suppressSizeUpdate = true\n"
+            "                oneHandedHorizontalBias.setValue(100 - b)\n"
+            "                suppressSizeUpdate = false\n"
+            "            } else if (m == OneHandedMode.Right && b < 50) {\n"
+            "                suppressSizeUpdate = true\n"
+            "                oneHandedHorizontalBias.setValue(100 - b)\n"
+            "                suppressSizeUpdate = false\n"
+            "            }\n"
+            "        }\n"
+            "        if (keyboardSizePrefs.any { it.key == key }) {\n"
+            "            updateKeyboardSize()\n"
+            "        }\n"
+            "    }\n\n"
+            "    private val resizeOverlay = MoranOneHandedResizeOverlayView(\n"
+            "        context = service,\n"
+            "        theme = theme,\n"
+            "        getHeightBasePx = { keyboardHeightBasePx },\n"
+            "        getBarHeightPx = { kawaiiBar.view.height.takeIf { it > 0 } ?: dp(KawaiiBarComponent.HEIGHT) },\n"
+            "        getBottomAnchorY = {\n"
+            "            val navMargin = (bottomPaddingSpace.layoutParams as? MarginLayoutParams)?.bottomMargin ?: 0\n"
+            "            (height - navMargin).toFloat()\n"
+            "        },\n"
+            "        onPreviewTransform = { baseRect, curRect -> applyResizePreviewTransform(baseRect, curRect) },\n"
+            "        onClearPreviewTransform = { clearResizePreviewTransform() },\n"
+            "        onCommitGeometry = { geom -> commitOneHandedGeometry(geom) },\n"
+            "        onResetGeometry = { resetOneHandedGeometry() },\n"
+            "        onFinishResize = { exitResizeMode() }\n"
+            "    )\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "// MoranSwipe M4 sidebar vertically centered with keyboard body",
+            "            add(leftPaddingSpace, lParams {\n"
+            "                below(kawaiiBar.view)\n"
+            "                startOfParent()\n"
+            "                bottomOfParent()\n"
+            "            })\n"
+            "            add(rightPaddingSpace, lParams {\n"
+            "                below(kawaiiBar.view)\n"
+            "                endOfParent()\n"
+            "                bottomOfParent()\n"
+            "            })\n"
+            "            add(windowManager.view, lParams {\n"
+            "                below(kawaiiBar.view)\n"
+            "                above(bottomPaddingSpace)\n"
+            "                /**\n"
+            "                 * set start and end constrain in [updateKeyboardSize]\n"
+            "                 */\n"
+            "            })\n"
+            "            add(bottomPaddingSpace, lParams {\n"
+            "                startToEndOf(leftPaddingSpace)\n"
+            "                endToStartOf(rightPaddingSpace)\n"
+            "                bottomOfParent()\n"
+            "            })\n",
+            "            // MoranSwipe M4 sidebar vertically centered with keyboard body\n"
+            "            add(leftPaddingSpace, lParams {\n"
+            "                below(kawaiiBar.view)\n"
+            "                above(bottomPaddingSpace)\n"
+            "                startOfParent()\n"
+            "            })\n"
+            "            add(rightPaddingSpace, lParams {\n"
+            "                below(kawaiiBar.view)\n"
+            "                above(bottomPaddingSpace)\n"
+            "                endOfParent()\n"
+            "            })\n"
+            "            add(windowManager.view, lParams {\n"
+            "                below(kawaiiBar.view)\n"
+            "                above(bottomPaddingSpace)\n"
+            "                /**\n"
+            "                 * set start and end constrain in [updateKeyboardSize]\n"
+            "                 */\n"
+            "            })\n"
+            "            add(bottomPaddingSpace, lParams {\n"
+            "                startOfParent()\n"
+            "                endOfParent()\n"
+            "                bottomOfParent()\n"
+            "            })\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "add(resizeOverlay, lParams(matchParent, matchParent)",
+            "        add(popup.root, lParams(matchParent, matchParent) {\n"
+            "            centerVertically()\n"
+            "            centerHorizontally()\n"
+            "        })\n",
+            "        add(popup.root, lParams(matchParent, matchParent) {\n"
+            "            centerVertically()\n"
+            "            centerHorizontally()\n"
+            "        })\n"
+            "        add(resizeOverlay, lParams(matchParent, matchParent) {\n"
+            "            centerVertically()\n"
+            "            centerHorizontally()\n"
+            "        })\n"
+            "        kawaiiBar.onRequestOneHandedQuickToggle = { quickEnterOneHandedOrResize() }\n"
+            "        kawaiiBar.onRequestOneHandedResize = { enterResizeMode() }\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "// MoranSwipe M4 free one-handed layout & sidebars",
             "        val sidePadding = keyboardSidePaddingPx\n"
             "        if (sidePadding == 0) {\n"
             "            // hide side padding space views when unnecessary\n"
@@ -358,41 +692,36 @@ def apply_all(
             "            }\n"
             "        }\n"
             "        preedit.ui.root.setPadding(sidePadding, 0, sidePadding, 0)\n"
-            "        kawaiiBar.view.setPadding(sidePadding, 0, sidePadding, 0)\n",
-            "        // MoranSwipe M3 asymmetric one-handed padding\n"
+            "        kawaiiBar.view.setPadding(sidePadding, 0, sidePadding, 0)\n"
+            "    }\n",
+            "        // MoranSwipe M4 free one-handed layout & sidebars\n"
             "        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE\n"
             "        val mode = if (isLandscape) OneHandedMode.Off else oneHandedMode.getValue()\n"
-            "        val leftPad: Int\n"
-            "        val rightPad: Int\n"
-            "        when (mode) {\n"
-            "            OneHandedMode.Right -> {\n"
-            "                val screenW = resources.displayMetrics.widthPixels\n"
-            "                val pct = oneHandedWidthPercent.getValue().coerceIn(65, 95)\n"
-            "                leftPad = (screenW * (100 - pct) / 100).coerceAtLeast(0)\n"
-            "                rightPad = 0\n"
-            "            }\n"
-            "            OneHandedMode.Left -> {\n"
-            "                val screenW = resources.displayMetrics.widthPixels\n"
-            "                val pct = oneHandedWidthPercent.getValue().coerceIn(65, 95)\n"
-            "                leftPad = 0\n"
-            "                rightPad = (screenW * (100 - pct) / 100).coerceAtLeast(0)\n"
-            "            }\n"
-            "            OneHandedMode.Off -> {\n"
-            "                val sidePadding = keyboardSidePaddingPx\n"
-            "                leftPad = sidePadding\n"
-            "                rightPad = sidePadding\n"
-            "            }\n"
-            "        }\n"
+            "        val screenW = resources.displayMetrics.widthPixels\n"
+            "        val pad = MoranOneHandedLayout.computePaddingPx(\n"
+            "            screenWidthPx = screenW,\n"
+            "            mode = mode,\n"
+            "            widthPercent = oneHandedWidthPercent.getValue(),\n"
+            "            horizontalBiasPercent = oneHandedHorizontalBias.getValue(),\n"
+            "            defaultSidePaddingPx = keyboardSidePaddingPx,\n"
+            "            minSideBarWidthPx = dp(44)\n"
+            "        )\n"
+            "        val leftPad = pad.leftPadPx\n"
+            "        val rightPad = pad.rightPadPx\n"
             "        if (leftPad > 0) {\n"
             "            leftPaddingSpace.visibility = VISIBLE\n"
             "            leftPaddingSpace.updateLayoutParams { width = leftPad }\n"
+            "            leftPaddingSpace.setButtonsVisible(pad.showLeftSideBar && !isResizeModeActive)\n"
             "        } else {\n"
+            "            leftPaddingSpace.setButtonsVisible(false)\n"
             "            leftPaddingSpace.visibility = GONE\n"
             "        }\n"
             "        if (rightPad > 0) {\n"
             "            rightPaddingSpace.visibility = VISIBLE\n"
             "            rightPaddingSpace.updateLayoutParams { width = rightPad }\n"
+            "            rightPaddingSpace.setButtonsVisible(pad.showRightSideBar && !isResizeModeActive)\n"
             "        } else {\n"
+            "            rightPaddingSpace.setButtonsVisible(false)\n"
             "            rightPaddingSpace.visibility = GONE\n"
             "        }\n"
             "        windowManager.view.updateLayoutParams<LayoutParams> {\n"
@@ -412,7 +741,152 @@ def apply_all(
             "            }\n"
             "        }\n"
             "        preedit.ui.root.setPadding(leftPad, 0, rightPad, 0)\n"
-            "        kawaiiBar.view.setPadding(leftPad, 0, rightPad, 0)\n",
+            "        kawaiiBar.view.setPadding(leftPad, 0, rightPad, 0)\n"
+            "    }\n\n"
+            "    private fun currentGeometry(): OneHandedGeometry = OneHandedGeometry(\n"
+            "        mode = oneHandedMode.getValue(),\n"
+            "        widthPercent = oneHandedWidthPercent.getValue(),\n"
+            "        heightPercent = keyboardHeightPercent.getValue(),\n"
+            "        horizontalBiasPercent = oneHandedHorizontalBias.getValue(),\n"
+            "        bottomPaddingDp = keyboardBottomPadding.getValue()\n"
+            "    )\n\n"
+            "    private fun expandToFullWidth() {\n"
+            "        oneHandedMode.setValue(OneHandedMode.Off)\n"
+            "    }\n\n"
+            "    /** 工具栏一键按钮：全宽态直接一步恢复上次单手模式；已在单手态则直接进入自由调整框。 */\n"
+            "    fun quickEnterOneHandedOrResize() {\n"
+            "        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) return\n"
+            "        if (oneHandedMode.getValue() == OneHandedMode.Off) {\n"
+            "            val targetMode = MoranOneHandedLayout.restoreOneHandedMode(oneHandedHorizontalBias.getValue())\n"
+            "            oneHandedMode.setValue(targetMode)\n"
+            "        } else {\n"
+            "            enterResizeMode()\n"
+            "        }\n"
+            "    }\n\n"
+            "    private fun flipOneHandedSide() {\n"
+            "        val (newMode, newBias) = MoranOneHandedLayout.flipHand(\n"
+            "            oneHandedMode.getValue(),\n"
+            "            oneHandedHorizontalBias.getValue()\n"
+            "        )\n"
+            "        suppressSizeUpdate = true\n"
+            "        oneHandedMode.setValue(newMode)\n"
+            "        oneHandedHorizontalBias.setValue(newBias)\n"
+            "        suppressSizeUpdate = false\n"
+            "        updateKeyboardSize()\n"
+            "    }\n\n"
+            "    fun enterResizeMode() {\n"
+            "        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) return\n"
+            "        if (isResizeModeActive) return\n"
+            "        isResizeModeActive = true\n"
+            "        leftPaddingSpace.setButtonsVisible(false)\n"
+            "        rightPaddingSpace.setButtonsVisible(false)\n"
+            "        (keyboardView as? android.view.ViewGroup)?.apply {\n"
+            "            clipChildren = false\n"
+            "            clipToPadding = false\n"
+            "        }\n"
+            "        clipChildren = false\n"
+            "        windowManager.view.alpha = 0.52f\n"
+            "        kawaiiBar.view.alpha = 0.52f\n"
+            "        customBackground.alpha = 0.35f\n"
+            "        resizeOverlay.visibility = VISIBLE\n"
+            "        resizeOverlay.bringToFront()\n"
+            "        service.window?.window?.decorView?.requestLayout()\n"
+            "        post { syncResizeOverlayToCurrentBounds() }\n"
+            "    }\n\n"
+            "    fun exitResizeMode() {\n"
+            "        if (!isResizeModeActive) return\n"
+            "        isResizeModeActive = false\n"
+            "        clearResizePreviewTransform()\n"
+            "        windowManager.view.alpha = 1f\n"
+            "        kawaiiBar.view.alpha = 1f\n"
+            "        customBackground.alpha = 1f\n"
+            "        (keyboardView as? android.view.ViewGroup)?.apply {\n"
+            "            clipChildren = true\n"
+            "            clipToPadding = true\n"
+            "        }\n"
+            "        clipChildren = true\n"
+            "        resizeOverlay.visibility = GONE\n"
+            "        updateKeyboardSize()\n"
+            "        service.window?.window?.decorView?.requestLayout()\n"
+            "    }\n\n"
+            "    private fun syncResizeOverlayToCurrentBounds() {\n"
+            "        if (!isResizeModeActive) return\n"
+            "        val kvTop = keyboardView.top.toFloat()\n"
+            "        val left = windowManager.view.left.toFloat()\n"
+            "        val right = windowManager.view.right.toFloat()\n"
+            "        val bottom = kvTop + windowManager.view.bottom.toFloat()\n"
+            "        if (right > left && bottom > kvTop) {\n"
+            "            resizeOverlay.syncToTargetRect(RectF(left, kvTop, right, bottom), currentGeometry())\n"
+            "        }\n"
+            "    }\n\n"
+            "    private fun applyResizePreviewTransform(baseRect: RectF, curRect: RectF) {\n"
+            "        if (baseRect.width() <= 1f || baseRect.height() <= 1f) return\n"
+            "        val sx = curRect.width() / baseRect.width()\n"
+            "        val sy = curRect.height() / baseRect.height()\n"
+            "        val tx = curRect.left - baseRect.left\n"
+            "        val ty = curRect.top - baseRect.top\n"
+            "        val barH = kawaiiBar.view.height.toFloat()\n\n"
+            "        windowManager.view.pivotX = 0f\n"
+            "        windowManager.view.pivotY = 0f\n"
+            "        windowManager.view.scaleX = sx\n"
+            "        windowManager.view.scaleY = sy\n"
+            "        windowManager.view.translationX = tx\n"
+            "        windowManager.view.translationY = ty + barH * (sy - 1f)\n\n"
+            "        kawaiiBar.view.pivotX = baseRect.left\n"
+            "        kawaiiBar.view.pivotY = 0f\n"
+            "        kawaiiBar.view.scaleX = sx\n"
+            "        kawaiiBar.view.scaleY = sy\n"
+            "        kawaiiBar.view.translationX = tx\n"
+            "        kawaiiBar.view.translationY = ty\n"
+            "    }\n\n"
+            "    private fun clearResizePreviewTransform() {\n"
+            "        for (v in arrayOf(windowManager.view, kawaiiBar.view)) {\n"
+            "            v.scaleX = 1f\n"
+            "            v.scaleY = 1f\n"
+            "            v.translationX = 0f\n"
+            "            v.translationY = 0f\n"
+            "        }\n"
+            "    }\n\n"
+            "    private fun commitOneHandedGeometry(geom: OneHandedGeometry) {\n"
+            "        suppressSizeUpdate = true\n"
+            "        oneHandedMode.setValue(geom.mode)\n"
+            "        if (geom.mode != OneHandedMode.Off) {\n"
+            "            oneHandedWidthPercent.setValue(\n"
+            "                geom.widthPercent.coerceIn(\n"
+            "                    MoranOneHandedLayout.MIN_WIDTH_PERCENT,\n"
+            "                    MoranOneHandedLayout.MAX_ONE_HANDED_WIDTH_PERCENT\n"
+            "                )\n"
+            "            )\n"
+            "            oneHandedHorizontalBias.setValue(geom.horizontalBiasPercent.coerceIn(0, 100))\n"
+            "        }\n"
+            "        keyboardHeightPercent.setValue(\n"
+            "            geom.heightPercent.coerceIn(\n"
+            "                MoranOneHandedLayout.MIN_HEIGHT_PERCENT,\n"
+            "                MoranOneHandedLayout.MAX_HEIGHT_PERCENT\n"
+            "            )\n"
+            "        )\n"
+            "        keyboardBottomPadding.setValue(\n"
+            "            geom.bottomPaddingDp.coerceIn(\n"
+            "                MoranOneHandedLayout.MIN_BOTTOM_PADDING_DP,\n"
+            "                MoranOneHandedLayout.MAX_BOTTOM_PADDING_DP\n"
+            "            )\n"
+            "        )\n"
+            "        suppressSizeUpdate = false\n"
+            "        updateKeyboardSize()\n"
+            "        post { syncResizeOverlayToCurrentBounds() }\n"
+            "    }\n\n"
+            "    private fun resetOneHandedGeometry() {\n"
+            "        commitOneHandedGeometry(MoranOneHandedLayout.defaultGeometry())\n"
+            "    }\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "if (isResizeModeActive) exitResizeMode()",
+            "    fun startInput(info: EditorInfo, capFlags: CapabilityFlags, restarting: Boolean = false) {\n",
+            "    fun startInput(info: EditorInfo, capFlags: CapabilityFlags, restarting: Boolean = false) {\n"
+            "        if (isResizeModeActive) exitResizeMode()\n",
         )
     )
 
@@ -700,6 +1174,35 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             "import androidx.core.content.ContextCompat\n"
             "import org.fcitx.fcitx5.android.input.keyboard.KeyAction\n"
             "import org.fcitx.fcitx5.android.input.keyboard.KeyActionListener\n",
+        )
+    )
+    print(
+        patch_once(
+            kawaii,
+            "var onRequestOneHandedQuickToggle:",
+            "    override fun onScopeSetupFinished(scope: DynamicScope) {\n",
+            "    var onRequestOneHandedQuickToggle: (() -> Unit)? = null\n"
+            "    var onRequestOneHandedResize: (() -> Unit)? = null\n\n"
+            "    override fun onScopeSetupFinished(scope: DynamicScope) {\n",
+        )
+    )
+    print(
+        patch_once(
+            kawaii,
+            "oneHandedResizeButton.setOnClickListener",
+            "                clipboardButton.setOnClickListener {\n"
+            "                    windowManager.attachWindow(ClipboardWindow())\n"
+            "                }\n",
+            "                clipboardButton.setOnClickListener {\n"
+            "                    windowManager.attachWindow(ClipboardWindow())\n"
+            "                }\n"
+            "                oneHandedResizeButton.setOnClickListener {\n"
+            "                    onRequestOneHandedQuickToggle?.invoke()\n"
+            "                }\n"
+            "                oneHandedResizeButton.setOnLongClickListener {\n"
+            "                    onRequestOneHandedResize?.invoke()\n"
+            "                    true\n"
+            "                }\n",
         )
     )
     print(

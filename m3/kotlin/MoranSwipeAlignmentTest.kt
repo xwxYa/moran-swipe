@@ -154,4 +154,91 @@ class MoranSwipeAlignmentTest {
         assertTrue(coord.consumeBackspaceWholeUndo(isPreeditNonEmpty = true))
         assertFalse(coord.hasActivePureSwipe())
     }
+
+    @Test
+    fun testOneHandedFreeLayoutMathAndMagneticSnap() {
+        val padRight = MoranOneHandedLayout.computePaddingPx(
+            screenWidthPx = 1080,
+            mode = org.fcitx.fcitx5.android.input.keyboard.OneHandedMode.Right,
+            widthPercent = 83,
+            horizontalBiasPercent = 100,
+            defaultSidePaddingPx = 0,
+            minSideBarWidthPx = 108
+        )
+        assertEquals(184, padRight.leftPadPx)
+        assertEquals(0, padRight.rightPadPx)
+        assertTrue(padRight.showLeftSideBar)
+        assertFalse(padRight.showRightSideBar)
+
+        val (flippedMode, flippedBias) = MoranOneHandedLayout.flipHand(
+            org.fcitx.fcitx5.android.input.keyboard.OneHandedMode.Right,
+            88
+        )
+        assertEquals(org.fcitx.fcitx5.android.input.keyboard.OneHandedMode.Left, flippedMode)
+        assertEquals(12, flippedBias)
+
+        val geom = MoranOneHandedLayout.rectToGeometry(
+            left = 216f,
+            right = 1080f,
+            top = 1300f,
+            bottom = 2236f,
+            screenWidthPx = 1080,
+            heightBasePx = 2400,
+            barHeightPx = 120,
+            bottomAnchorY = 2296f,
+            density = 3.0f
+        )
+        assertEquals(org.fcitx.fcitx5.android.input.keyboard.OneHandedMode.Right, geom.mode)
+        assertEquals(80, geom.widthPercent)
+        assertEquals(34, geom.heightPercent)
+        assertEquals(100, geom.horizontalBiasPercent)
+        assertEquals(20, geom.bottomPaddingDp)
+        assertEquals(
+            "80% × 34% · 靠右 · +20dp",
+            MoranOneHandedLayout.formatBadgeText(
+                geom.mode,
+                geom.widthPercent,
+                geom.heightPercent,
+                geom.horizontalBiasPercent,
+                geom.bottomPaddingDp
+            )
+        )
+
+        val fullGeom = MoranOneHandedLayout.rectToGeometry(
+            left = 5f,
+            right = 1075f,
+            top = 1456f,
+            bottom = 2296f,
+            screenWidthPx = 1080,
+            heightBasePx = 2400,
+            barHeightPx = 120,
+            bottomAnchorY = 2296f,
+            density = 3.0f
+        )
+        assertEquals(org.fcitx.fcitx5.android.input.keyboard.OneHandedMode.Off, fullGeom.mode)
+
+        val snap = MoranOneHandedLayout.applyMagneticSnap(
+            left = 178f,
+            right = 1074f,
+            top = 1450f,
+            bottom = 2290f,
+            screenWidthPx = 1080f,
+            bottomAnchorY = 2296f,
+            edgeSnapPx = 30f,
+            isMovingWhole = true
+        )
+        assertEquals(1080f, snap.right, 0.01f)
+        assertEquals(2296f, snap.bottom, 0.01f)
+        assertEquals(MoranOneHandedLayout.SNAP_RIGHT, snap.snappedEdgeId)
+
+        // 全宽一键切回单手：精准记住上次左手/右手偏好
+        assertEquals(
+            org.fcitx.fcitx5.android.input.keyboard.OneHandedMode.Left,
+            MoranOneHandedLayout.restoreOneHandedMode(12)
+        )
+        assertEquals(
+            org.fcitx.fcitx5.android.input.keyboard.OneHandedMode.Right,
+            MoranOneHandedLayout.restoreOneHandedMode(100)
+        )
+    }
 }
