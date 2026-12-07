@@ -22,9 +22,7 @@ import time
 
 ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_RIME_SRC = pathlib.Path(os.environ.get("MORAN_RIME_SRC") or (ROOT_DIR / "data" / "upstream"))
-DEVICE_EXT_ROOT = "/sdcard/Android/data/org.fcitx.fcitx5.android/files"
-DEVICE_RIME_DIR = f"{DEVICE_EXT_ROOT}/data/rime"
-DEVICE_SWIPE_DIR = f"{DEVICE_EXT_ROOT}/moran-swipe"
+DEFAULT_PACKAGE = "org.fcitx.fcitx5.android.moran"
 
 SKIP_DIRS = {"build", "sync", ".git", "__pycache__"}
 SKIP_PREFIXES = ("weasel",)
@@ -67,7 +65,8 @@ def run_adb(args: list[str], *, check: bool = True) -> subprocess.CompletedProce
     return subprocess.run(cmd, check=check, text=True, capture_output=True)
 
 
-def sync_rime(src_dir: pathlib.Path) -> dict:
+def sync_rime(src_dir: pathlib.Path, package_id: str = DEFAULT_PACKAGE) -> dict:
+    device_rime_dir = f"/sdcard/Android/data/{package_id}/files/data/rime"
     t0 = time.perf_counter()
     if not src_dir.is_dir():
         raise FileNotFoundError(f"Rime 目录不存在: {src_dir}")
@@ -100,8 +99,8 @@ def sync_rime(src_dir: pathlib.Path) -> dict:
         run_adb(["push", str(tar_path), remote_tar])
         # 确保目标目录存在并干净解压（避免 root 权限导致的归属异常，优先普通 shell，失败再 su）
         unpack_cmd = (
-            f"mkdir -p '{DEVICE_RIME_DIR}' && "
-            f"tar -xf '{remote_tar}' -C '{DEVICE_RIME_DIR}' && "
+            f"mkdir -p '{device_rime_dir}' && "
+            f"tar -xf '{remote_tar}' -C '{device_rime_dir}' && "
             f"rm -f '{remote_tar}'"
         )
         res = run_adb(["shell", unpack_cmd], check=False)
@@ -114,20 +113,21 @@ def sync_rime(src_dir: pathlib.Path) -> dict:
     return {"files": len(included), "total_mb": round(total_bytes / (1024 * 1024), 2), "elapsed_s": elapsed}
 
 
-def sync_swipe_assets(model_path: pathlib.Path, trie_path: pathlib.Path) -> dict:
+def sync_swipe_assets(model_path: pathlib.Path, trie_path: pathlib.Path, package_id: str = DEFAULT_PACKAGE) -> dict:
+    device_swipe_dir = f"/sdcard/Android/data/{package_id}/files/moran-swipe"
     t0 = time.perf_counter()
     if not model_path.is_file():
         raise FileNotFoundError(f"模型不存在: {model_path}")
     if not trie_path.is_file():
         raise FileNotFoundError(f"二进制前缀树不存在: {trie_path}")
 
-    run_adb(["shell", f"mkdir -p '{DEVICE_SWIPE_DIR}'"], check=False)
+    run_adb(["shell", f"mkdir -p '{device_swipe_dir}'"], check=False)
     # 先 push 到 /data/local/tmp 再移动，兼容 Android 13 Scoped Storage 限制
     for src, dst_name in [(model_path, "model.onnx"), (trie_path, "moran_trie.bin")]:
         tmp_remote = f"/data/local/tmp/{dst_name}"
-        dst_remote = f"{DEVICE_SWIPE_DIR}/{dst_name}"
+        dst_remote = f"{device_swipe_dir}/{dst_name}"
         run_adb(["push", str(src), tmp_remote])
-        mv_cmd = f"mkdir -p '{DEVICE_SWIPE_DIR}' && cp -f '{tmp_remote}' '{dst_remote}' && rm -f '{tmp_remote}'"
+        mv_cmd = f"mkdir -p '{device_swipe_dir}' && cp -f '{tmp_remote}' '{dst_remote}' && rm -f '{tmp_remote}'"
         res = run_adb(["shell", mv_cmd], check=False)
         if res.returncode != 0:
             run_adb(["shell", f"su -c \"{mv_cmd}\""], check=True)
@@ -139,10 +139,10 @@ def sync_swipe_assets(model_path: pathlib.Path, trie_path: pathlib.Path) -> dict
     }
 
 
-def fix_device_permissions() -> None:
+def fix_device_permissions(package_id: str = DEFAULT_PACKAGE) -> None:
     """对齐 Android 13 外部专属目录的 uid:media_rw 属主与 SELinux 上下文，防 Rime 写 build/ 报 Permission denied。"""
     script = (
-        'DIR="/data/media/0/Android/data/org.fcitx.fcitx5.android"\n'
+        f'DIR="/data/media/0/Android/data/{package_id}"\n'
         'if [ -d "$DIR/files" ]; then\n'
         '  UID_G=$(stat -c "%u:%g" "$DIR")\n'
         '  chown -R "$UID_G" "$DIR/files"\n'
@@ -156,6 +156,7 @@ def fix_device_permissions() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="只读同步电脑端魔然 Rime 配置与 M3 滑行热资产到手机")
+    parser.add_argument("--package", type=str, default=DEFAULT_PACKAGE, help="目标应用包名（默认共存版 org.fcitx.fcitx5.android.moran）")
     parser.add_argument("--rime-src", type=pathlib.Path, default=DEFAULT_RIME_SRC)
     parser.add_argument("--model", type=pathlib.Path, default=ROOT_DIR / "models" / "v3" / "moran_v3_tiny_deploy_int8.onnx")
     parser.add_argument("--trie", type=pathlib.Path, default=ROOT_DIR / "m3" / "assets" / "moran_trie.bin")
@@ -164,10 +165,10 @@ def main() -> None:
     args = parser.parse_args()
 
     if not args.assets_only:
-        print("Rime 同步结果:", sync_rime(args.rime_src))
+        print("Rime 同步结果:", sync_rime(args.rime_src, args.package))
     if not args.rime_only:
-        print("M3 滑行热资产同步结果:", sync_swipe_assets(args.model, args.trie))
-    fix_device_permissions()
+        print("M3 滑行热资产同步结果:", sync_swipe_assets(args.model, args.trie, args.package))
+    fix_device_permissions(args.package)
 
 
 if __name__ == "__main__":

@@ -4,18 +4,20 @@
 
 核心设计：**词库与神经网络完全热解耦**——魔然上游词库更新时，只需约 10 秒重编二进制前缀树 `moran_trie.bin` 热替换到手机即可生效，无需重训模型或重新编译 APK。
 
+![moran-swipe 真机效果预览](docs/images/preview.png)
+
 ---
 
-## 直接安装（零编译）
+## 直接安装（零编译，可与原版小企鹅共存）
 
-> 由于 Fcitx5-Android 插件机制仅面向后端 C++ 引擎、不开放软键盘触控与绘制接口，目前需安装本修改版主 APK（100% 兼容官方 `plugin.rime`）。
+> 由于 Fcitx5-Android 插件机制仅面向后端 C++ 引擎、不开放软键盘触控与绘制接口，目前需安装本修改版主 APK。安装包采用独立共存包名（`org.fcitx.fcitx5.android.moran`，应用名 **小企鹅 (魔然滑行)**），**无需卸载原版小企鹅，且直接共享手机里已安装的官方 `plugin.rime 0.1.3`**。
 
 1. 前往本仓库 [Releases](https://github.com/xwxYa/moran-swipe/releases/latest) 下载 **`fcitx5-moran-swipe-arm64-release.apk`**（已内置 `0.70 MB` 端侧模型 + 零个人偏置通用魔然前缀树，含魔然 3 条原生飞键）；
-2. 前往官方 [fcitx5-android 0.1.3 Release](https://github.com/fcitx5-android/fcitx5-android/releases/tag/0.1.3) 下载 **`org.fcitx.fcitx5.android.plugin.rime-*-arm64-v8a-release.apk`** 并一并安装；
-3. 在系统设置启用小企鹅输入法、添加「中州韵」，将你的魔然配置放入手机 `/sdcard/Android/data/org.fcitx.fcitx5.android/files/data/rime/` 后部署即可直接滑行。
+2. 若手机尚未安装 Rime 插件，前往官方 [fcitx5-android 0.1.3 Release](https://github.com/fcitx5-android/fcitx5-android/releases/tag/0.1.3) 下载 **`org.fcitx.fcitx5.android.plugin.rime-*-arm64-v8a-release.apk`** 并安装（若原版小企鹅已装过该插件，直接共享即可）；
+3. 在系统设置启用「小企鹅 (魔然滑行)」、添加「中州韵」，将你的魔然配置放入手机 `/sdcard/Android/data/org.fcitx.fcitx5.android.moran/files/data/rime/` 后部署即可直接滑行。
 
 **可选热替换（免重装 APK）**：
-- 在手机 `/sdcard/Android/data/org.fcitx.fcitx5.android/files/moran-swipe/` 放入新文件即可覆盖内置版本：
+- 在手机 `/sdcard/Android/data/org.fcitx.fcitx5.android.moran/files/moran-swipe/` 放入新文件即可覆盖内置版本：
   - `model.onnx`：可从 Release 下载 `2.90 MB` 高配版 `moran_v3_pro_deploy_int8.onnx` 重命名后放入；
   - `moran_trie.bin`：魔然词库更新后自己重编并覆盖即可。
 
@@ -27,6 +29,16 @@
 - **原生接入 Rime 魔然**：只向原生 Rime 输送 Top-K 魔然键码，完整保留词库、`.gram` 语法模型与英文混输；滑完后顺手单点辅助码字母即可精调选字。
 - **单手体验打磨**：补齐非对称单手模式（左/右手 + 宽度可调）、候选栏右侧 Top-2/3 备选编码胶囊一键换码、刚滑完单点退格整词撤销、以及 4 档无缝锥形丝带轨迹。
 - **跨输入法通用**：滑行核心仅做「屏幕轨迹 → Top-K 键码」，与小企鹅前端解耦——`ONNX` 模型与 `moran_trie.bin` 可直接复用于 **同文输入法（Trime，Kotlin 算法原样复用）** 或 **仓输入法（Hamster，iOS 移植推理与束搜索）**。
+
+---
+
+## 后续计划（Roadmap）
+
+- [ ] **可视化自由单手调整（对标并超越 Gboard）**：在单手模式留白侧边栏提供一键切左/右手、恢复全宽与呼出自由调整框按钮；支持拖拽四边/四角实时缩放宽高、中心十字自由拖移水平与底距抬升、边缘磁吸对齐、比例读数与一键重置（滑行坐标按实时按键包围盒动态归一化，任意尺寸 100% 自适应）。
+- [ ] **单点防误触纠错与动态热区**：复用现成 26 键实时几何框与 21.6 万魔然词频前缀树，实现单手拇指下偏补偿、边缘骑缝隐形动态热区与 4 码以上断码/按反空间纠错（严格保护魔然简码与辅助码筛选，绝不乱改键心输入）。
+- [ ] **主力实战微调与模型迭代**：结合真实日常使用收集的高频错滑反馈，持续打磨滑动触发灵敏度与短滑手感，并通过外部热替换直接升级模型（无需重编 APK）。
+- [ ] **设置项完善与上游版本维护**：补充滑行开关、灵敏度、备选胶囊数量与点按纠错档位等可调选项，按需跟进 `Fcitx5-Android` 大版本与魔然词库更新。
+- [ ] **跨 Rime 前端生态适配**：欢迎协作将同一套离线模型与 `moran_trie.bin` 二进制前缀树移植至同文输入法（Trime）与仓输入法（Hamster）。
 
 ---
 
@@ -62,6 +74,7 @@ python m3/sync_moran_rime_to_device.py --rime-src <your-rime-data-dir>
 
 ```text
 moran-swipe/
+├── docs/      # 展示效果图与文档资源
 ├── scripts/   # 词典编译、本地网页测试服与轨迹分析脚本
 ├── web/       # 移动端网页键盘原型（SHARK2 几何 + 神经热切换 + 录轨）
 ├── m2/        # 端侧神经模型训练、蒸馏、精调、CTC 解码与评测脚本

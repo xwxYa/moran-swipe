@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import pathlib
+import re
 import shutil
 import sys
 
@@ -34,6 +35,7 @@ def apply_all(
     m3_root: pathlib.Path,
     trie_override: pathlib.Path | None = None,
     model_override: pathlib.Path | None = None,
+    package_id: str = "org.fcitx.fcitx5.android.moran",
 ) -> None:
     app_java = repo_dir / "app/src/main/java/org/fcitx/fcitx5/android"
     app_test = repo_dir / "app/src/test/java/org/fcitx/fcitx5/android"
@@ -85,16 +87,86 @@ def apply_all(
     else:
         print("SKIP (already patched): proguard-rules.pro")
 
-    # 3) app/build.gradle.kts: 引入 onnxruntime-android:1.22.0、minSdk=24 并去掉 debug 包名后缀以匹配官方 Rime 插件
+    # 3) app/build.gradle.kts: 引入 onnxruntime-android:1.22.0、minSdk=24、设置包名（支持与原版共存）并去掉 debug 后缀
+    gradle_path = repo_dir / "app/build.gradle.kts"
     print(
         patch_once(
-            repo_dir / "app/build.gradle.kts",
+            gradle_path,
             "minSdk = 24",
             '        applicationId = "org.fcitx.fcitx5.android"\n',
             '        applicationId = "org.fcitx.fcitx5.android"\n'
             '        minSdk = 24\n',
         )
     )
+    gradle_txt = gradle_path.read_text(encoding="utf-8")
+    new_gradle_txt, n_sub = re.subn(
+        r'applicationId\s*=\s*"[^"]+"',
+        f'applicationId = "{package_id}"',
+        gradle_txt,
+        count=1,
+    )
+    if n_sub == 0:
+        raise RuntimeError("Failed to set applicationId in app/build.gradle.kts")
+    if new_gradle_txt != gradle_txt:
+        gradle_path.write_text(new_gradle_txt, encoding="utf-8", newline="\n")
+        print(f"PATCHED: build.gradle.kts (applicationId={package_id})")
+    else:
+        print(f"SKIP (applicationId already {package_id}): build.gradle.kts")
+
+    # 3.5) 官方 plugin.rime 共享兼容（即便改为共存包名也能直接发现并加载官方 org.fcitx.fcitx5.android.plugin.rime）
+    manifest_path = repo_dir / "app/src/main/AndroidManifest.xml"
+    print(
+        patch_once(
+            manifest_path,
+            'android:name="org.fcitx.fcitx5.android.plugin.MANIFEST"',
+            '        <intent>\n'
+            '            <action android:name="${applicationId}.plugin.MANIFEST" />\n'
+            '        </intent>\n',
+            '        <intent>\n'
+            '            <action android:name="${applicationId}.plugin.MANIFEST" />\n'
+            '        </intent>\n'
+            '        <intent>\n'
+            '            <action android:name="org.fcitx.fcitx5.android.plugin.MANIFEST" />\n'
+            '        </intent>\n',
+        )
+    )
+    print(
+        patch_once(
+            app_java / "core/data/DataManager.kt",
+            'const val PLUGIN_INTENT = "org.fcitx.fcitx5.android.plugin.MANIFEST"',
+            '    const val PLUGIN_INTENT = "${BuildConfig.APPLICATION_ID}.plugin.MANIFEST"\n',
+            '    const val PLUGIN_INTENT = "org.fcitx.fcitx5.android.plugin.MANIFEST"\n',
+        )
+    )
+    print(
+        patch_once(
+            app_java / "core/FcitxPluginServices.kt",
+            'const val PLUGIN_SERVICE_ACTION = "org.fcitx.fcitx5.android.plugin.SERVICE"',
+            '    const val PLUGIN_SERVICE_ACTION = "${BuildConfig.APPLICATION_ID}.plugin.SERVICE"\n',
+            '    const val PLUGIN_SERVICE_ACTION = "org.fcitx.fcitx5.android.plugin.SERVICE"\n',
+        )
+    )
+
+    # 3.6) 共存包名时设置独立应用展示名，便于系统输入法列表中与原版小企鹅一眼区分
+    is_coexist = package_id != "org.fcitx.fcitx5.android"
+    app_names = {
+        app_res / "values/strings.xml": ("Fcitx5 (Moran)" if is_coexist else "Fcitx5"),
+        app_res / "values-zh-rCN/strings.xml": ("小企鹅 (魔然滑行)" if is_coexist else "小企鹅输入法"),
+        app_res / "values-zh-rTW/strings.xml": ("小企鵝 (魔然滑行)" if is_coexist else "小企鵝輸入法"),
+    }
+    for sp, label in app_names.items():
+        if not sp.exists():
+            continue
+        st = sp.read_text(encoding="utf-8")
+        new_st, cnt = re.subn(
+            r'<string name="app_name_release">[^<]*</string>',
+            f'<string name="app_name_release">{label}</string>',
+            st,
+            count=1,
+        )
+        if cnt and new_st != st:
+            sp.write_text(new_st, encoding="utf-8", newline="\n")
+            print(f"PATCHED: {sp.parent.name}/strings.xml (app_name_release={label})")
     print(
         patch_once(
             repo_dir / "app/build.gradle.kts",
@@ -759,8 +831,14 @@ def main() -> None:
     parser.add_argument("--m3", type=pathlib.Path, default=ROOT_DIR / "m3", help="moran-swipe/m3 目录")
     parser.add_argument("--trie", type=pathlib.Path, default=None, help="可选：覆盖内置 res/raw 前缀树文件路径")
     parser.add_argument("--model", type=pathlib.Path, default=None, help="可选：覆盖内置 res/raw ONNX 模型路径")
+    parser.add_argument(
+        "--package-id",
+        type=str,
+        default="org.fcitx.fcitx5.android.moran",
+        help="目标 APK applicationId（默认 org.fcitx.fcitx5.android.moran，可与原版共存并共享官方 plugin.rime）",
+    )
     args = parser.parse_args()
-    apply_all(args.repo, args.m3, trie_override=args.trie, model_override=args.model)
+    apply_all(args.repo, args.m3, trie_override=args.trie, model_override=args.model, package_id=args.package_id)
 
 
 if __name__ == "__main__":
