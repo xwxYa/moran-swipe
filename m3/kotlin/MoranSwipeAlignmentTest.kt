@@ -241,4 +241,46 @@ class MoranSwipeAlignmentTest {
             MoranOneHandedLayout.restoreOneHandedMode(100)
         )
     }
+
+    @Test
+    fun testSwipeTrailPaintAlphaNeverSticksAtZeroAfterSameEndsFade() {
+        // 模拟 Android/Skia Paint 行为：setColor 会覆盖 paintAlpha；带 Shader 绘制时最终透明度 = shaderAlpha * paintAlpha / 255
+        var paintAlpha = 255
+        var shaderEnabled = false
+        val setColor: (Int) -> Unit = { argb -> paintAlpha = (argb ushr 24) and 0xFF }
+        val setShader: (Boolean) -> Unit = { enabled -> shaderEnabled = enabled }
+
+        // 1) 抬手淡出尾声命中 sameEnds == true，solidColor 的 alpha 跌至 0
+        MoranSwipeOverlayView.applyTrailPaint(
+            useShader = false,
+            solidColor = 0x005CB5AB,
+            setShaderEnabled = setShader,
+            setColor = setColor
+        )
+        assertFalse(shaderEnabled)
+        assertEquals(0, paintAlpha)
+
+        // 2) 下一次正常滑行重新启用 LinearGradient Shader：paintAlpha 必须复位为 255，最终绘制透明度不被乘成 0
+        MoranSwipeOverlayView.applyTrailPaint(
+            useShader = true,
+            solidColor = (210 shl 24) or 0x5CB5AB,
+            setShaderEnabled = setShader,
+            setColor = setColor
+        )
+        assertTrue(shaderEnabled)
+        assertEquals(255, paintAlpha)
+        val effectiveHeadAlpha = (210 * paintAlpha) / 255
+        assertEquals(210, effectiveHeadAlpha)
+
+        // 3) Aurora 柔光层启用 Shader 时 paintAlpha 也必须为 255，避免 52/255 二次衰减
+        MoranSwipeOverlayView.applyTrailPaint(
+            useShader = true,
+            solidColor = (52 shl 24) or 0x8B5CF6,
+            setShaderEnabled = setShader,
+            setColor = setColor
+        )
+        assertTrue(shaderEnabled)
+        assertEquals(255, paintAlpha)
+        assertEquals(52, (52 * paintAlpha) / 255)
+    }
 }

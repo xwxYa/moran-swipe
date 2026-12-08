@@ -111,6 +111,11 @@ class MoranSwipeOverlayView(
         invalidate()
     }
 
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        clearTrail()
+    }
+
     private fun pruneExpired(nowMs: Long) {
         val cutoff = nowMs - trailWindowMs - 40L
         var drop = 0
@@ -184,6 +189,11 @@ class MoranSwipeOverlayView(
             SwipeTrailStyle.Hidden -> return
         }
 
+        if (Color.alpha(headColor) <= 0) {
+            if (!active) rawPoints.clear()
+            return
+        }
+
         val sx0 = smoothX[0]
         val sy0 = smoothY[0]
         val ex = smoothX[count - 1]
@@ -195,43 +205,63 @@ class MoranSwipeOverlayView(
             buildRibbonPath(glowPath, count, maxHalfW * 1.85f)
             val glowHead = ((52 * globalAlpha).toInt().coerceIn(0, 255) shl 24) or 0x8B5CF6
             val glowMid = ((28 * globalAlpha).toInt().coerceIn(0, 255) shl 24) or 0x60A5FA
-            glowPaint.shader = if (sameEnds) null else LinearGradient(
-                sx0, sy0, ex, ey,
-                intArrayOf(0x0060A5FA, glowMid, glowHead),
-                floatArrayOf(0f, 0.5f, 1f),
-                Shader.TileMode.CLAMP
+            applyTrailPaint(
+                useShader = !sameEnds,
+                solidColor = glowHead,
+                setShaderEnabled = { enabled ->
+                    glowPaint.shader = if (enabled) {
+                        LinearGradient(
+                            sx0, sy0, ex, ey,
+                            intArrayOf(0x0060A5FA, glowMid, glowHead),
+                            floatArrayOf(0f, 0.5f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                    } else {
+                        null
+                    }
+                },
+                setColor = { glowPaint.color = it }
             )
-            glowPaint.color = glowHead
             canvas.drawPath(glowPath, glowPaint)
         }
 
         // 3) 单一闭合无缝锥形多边形 + 指尖半圆帽（零接头叠色、零圆疙瘩！）
         buildRibbonPath(ribbonPath, count, maxHalfW)
-        if (style == SwipeTrailStyle.Aurora && !sameEnds) {
-            val midColor = ((145 * globalAlpha).toInt().coerceIn(0, 255) shl 24) or 0x60A5FA
-            fillPaint.shader = LinearGradient(
-                sx0, sy0, ex, ey,
-                intArrayOf(tailColor, midColor, headColor),
-                floatArrayOf(0f, 0.45f, 1f),
-                Shader.TileMode.CLAMP
-            )
-        } else if (!sameEnds) {
-            val midAlpha = ((Color.alpha(headColor) * 0.56f).toInt()).coerceIn(0, 255)
-            val midColor = (midAlpha shl 24) or (headColor and 0x00FFFFFF)
-            fillPaint.shader = LinearGradient(
-                sx0, sy0, ex, ey,
-                intArrayOf(tailColor, midColor, headColor),
-                floatArrayOf(0f, 0.42f, 1f),
-                Shader.TileMode.CLAMP
-            )
-        } else {
-            fillPaint.shader = null
-            fillPaint.color = headColor
-        }
+        applyTrailPaint(
+            useShader = !sameEnds,
+            solidColor = headColor,
+            setShaderEnabled = { enabled ->
+                fillPaint.shader = if (enabled) {
+                    if (style == SwipeTrailStyle.Aurora) {
+                        val midColor = ((145 * globalAlpha).toInt().coerceIn(0, 255) shl 24) or 0x60A5FA
+                        LinearGradient(
+                            sx0, sy0, ex, ey,
+                            intArrayOf(tailColor, midColor, headColor),
+                            floatArrayOf(0f, 0.45f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                    } else {
+                        val midAlpha = ((Color.alpha(headColor) * 0.56f).toInt()).coerceIn(0, 255)
+                        val midColor = (midAlpha shl 24) or (headColor and 0x00FFFFFF)
+                        LinearGradient(
+                            sx0, sy0, ex, ey,
+                            intArrayOf(tailColor, midColor, headColor),
+                            floatArrayOf(0f, 0.42f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                } else {
+                    null
+                }
+            },
+            setColor = { fillPaint.color = it }
+        )
         canvas.drawPath(ribbonPath, fillPaint)
 
-        // 持续刷新以驱动流星彗尾自然收回与抬手淡出
-        postInvalidateOnAnimation()
+        // 持续刷新以驱动流星彗尾自然收回与抬手淡出（手指久停已全消时停止空转）
+        if (!active || smoothAge[count - 1] > 0.01f) {
+            postInvalidateOnAnimation()
+        }
     }
 
     private fun buildSmoothedCurve(refTimeMs: Long): Int {
@@ -355,5 +385,27 @@ class MoranSwipeOverlayView(
             path.lineTo(rightX[i], rightY[i])
         }
         path.close()
+    }
+
+    internal companion object {
+        /**
+         * 配置轨迹画笔：启用 LinearGradient Shader 时强制把 paint.color 复位为不透明白 (alpha = 255)，
+         * 避免上一帧 sameEnds 淡出末帧将 paint.alpha 写为 0 后，经 Skia 乘法永久污染后续滑行渐变（“没墨”缺陷），
+         * 也避免 Aurora 柔光层被 glowHead 的 alpha 二次乘算衰减。
+         */
+        inline fun applyTrailPaint(
+            useShader: Boolean,
+            solidColor: Int,
+            setShaderEnabled: (Boolean) -> Unit,
+            setColor: (Int) -> Unit
+        ) {
+            if (useShader) {
+                setShaderEnabled(true)
+                setColor(0xFFFFFFFF.toInt())
+            } else {
+                setShaderEnabled(false)
+                setColor(solidColor)
+            }
+        }
     }
 }
