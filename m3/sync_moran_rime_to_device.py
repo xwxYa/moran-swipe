@@ -28,7 +28,8 @@ SKIP_DIRS = {"build", "sync", ".git", "__pycache__"}
 SKIP_PREFIXES = ("weasel",)
 SKIP_EXACT = {"installation.yaml", "user.yaml"}
 
-# 手机端专属极简候选栏配置（不修改电脑端原文件）：隐藏 ⚡ 图标与简快码/辅码/出简让全提示，省出候选宽度
+# 手机端专属极简候选栏 + 原生词辅配置（不修改电脑端原文件）：
+# 隐藏 ⚡ 图标与简快码/辅码/出简让全提示以省出手机候选宽度，同时开启零改词序的词辅筛选与词语级出简让全
 MOBILE_MORAN_CUSTOM_YAML = """# 手机端专属 moran.custom.yaml（由 moran-swipe 自动生成，不影响电脑端配置）
 patch:
   "moran/enable_quick_code_hint": false
@@ -36,6 +37,9 @@ patch:
   "moran/quick_code_hint_indicator": ""
   "moran/enable_aux_hint": false
   "moran/ijrq/show_hint": false
+  "moran/enable_word_filter": true
+  "moran/word_filter_match_indicator": ""
+  "moran/ijrq/enable_word": true
   "moran/pin/panacea/freestyle": true
 """
 
@@ -139,6 +143,23 @@ def sync_swipe_assets(model_path: pathlib.Path, trie_path: pathlib.Path, package
     }
 
 
+def push_mobile_custom_yaml(package_id: str = DEFAULT_PACKAGE) -> dict:
+    """仅更新手机端独立 moran.custom.yaml（不触碰电脑端任何原文件，保留用户词库与其他方案）。"""
+    device_rime_dir = f"/sdcard/Android/data/{package_id}/files/data/rime"
+    t0 = time.perf_counter()
+    with tempfile.TemporaryDirectory() as td:
+        mobile_custom = pathlib.Path(td) / "moran.custom.yaml"
+        mobile_custom.write_text(MOBILE_MORAN_CUSTOM_YAML, encoding="utf-8", newline="\n")
+        tmp_remote = "/data/local/tmp/moran.custom.yaml"
+        dst_remote = f"{device_rime_dir}/moran.custom.yaml"
+        run_adb(["push", str(mobile_custom), tmp_remote])
+        mv_cmd = f"mkdir -p '{device_rime_dir}' && cp -f '{tmp_remote}' '{dst_remote}' && rm -f '{tmp_remote}'"
+        res = run_adb(["shell", mv_cmd], check=False)
+        if res.returncode != 0:
+            run_adb(["shell", f"su -c \"{mv_cmd}\""], check=True)
+    return {"target": dst_remote, "elapsed_s": round(time.perf_counter() - t0, 2)}
+
+
 def fix_device_permissions(package_id: str = DEFAULT_PACKAGE) -> None:
     """对齐 Android 13 外部专属目录的 uid:media_rw 属主与 SELinux 上下文，防 Rime 写 build/ 报 Permission denied。"""
     script = (
@@ -162,8 +183,12 @@ def main() -> None:
     parser.add_argument("--trie", type=pathlib.Path, default=ROOT_DIR / "m3" / "assets" / "moran_trie.bin")
     parser.add_argument("--rime-only", action="store_true")
     parser.add_argument("--assets-only", action="store_true")
+    parser.add_argument("--custom-only", action="store_true", help="仅推送手机端独立 moran.custom.yaml")
     args = parser.parse_args()
 
+    if args.custom_only:
+        print("手机端 moran.custom.yaml 更新结果:", push_mobile_custom_yaml(args.package))
+        return
     if not args.assets_only:
         print("Rime 同步结果:", sync_rime(args.rime_src, args.package))
     if not args.rime_only:

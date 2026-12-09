@@ -12,6 +12,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -243,6 +244,110 @@ class MoranSwipeAlignmentTest {
     }
 
     @Test
+    fun testTelemetryCoreStateMachineAndPrivacy() {
+        val lines = ArrayList<String>()
+        var now = 1_700_000_000_000L
+        val core = MoranTelemetryCore(emitLine = { lines.add(it) }, clockMs = { now })
+
+        val layout = MoranKeyboardContext(
+            screenW = 1220,
+            screenH = 2712,
+            density = 3.0f,
+            alphaW = 1012.6f,
+            alphaH = 540.0f,
+            oneHandedMode = "Right",
+            widthPercent = 83,
+            heightPercent = 30,
+            horizontalBias = 100,
+            bottomPaddingDp = 0
+        )
+        val kc = DoubleArray(52) { i -> (i % 10) * 0.1 }
+        val trace = MoranSwipeTrace(
+            xs = doubleArrayOf(0.12345, 0.56789, 0.87654),
+            ys = doubleArrayOf(0.22222, 0.44444, 0.66666),
+            tsMs = doubleArrayOf(1000.0, 1045.0, 1110.0),
+            keyCenters = kc,
+            layout = layout
+        )
+        val cands = listOf(
+            MoranSwipeCandidate("uizl", "是在", -1.1, -3.2, 0),
+            MoranSwipeCandidate("uizk", "时钟", -1.4, -3.8, 0)
+        )
+
+        // 1) 默认关闭：零写入
+        core.onSwipeSubmitted(trace, cands)
+        core.onSessionEnded("preedit_empty")
+        assertTrue(lines.isEmpty())
+
+        // 2) 开启后连续滑行 -> 上一条自动结案为 accepted_next_swipe
+        core.onEnabledChanged(true)
+        core.onSwipeSubmitted(trace, cands)
+        now += 500L
+        core.onSwipeSubmitted(trace, cands)
+        assertEquals(1, lines.size)
+        val firstObj = Json.parseToJsonElement(lines[0]).jsonObject
+        assertEquals("swipe", firstObj["type"]!!.jsonPrimitive.content)
+        assertEquals("accepted_next_swipe", firstObj["outcome"]!!.jsonPrimitive.content)
+        assertEquals("uizl", firstObj["label_code"]!!.jsonPrimitive.content)
+        assertEquals(3, firstObj["points"]!!.jsonArray.size)
+
+        // 3) 点紫边胶囊换码 -> alt_selected
+        core.onAltChipSelected("uizk", 1)
+        core.onSessionEnded("preedit_empty")
+        assertEquals(2, lines.size)
+        val altObj = Json.parseToJsonElement(lines[1]).jsonObject
+        assertEquals("alt_selected", altObj["outcome"]!!.jsonPrimitive.content)
+        assertEquals("uizk", altObj["label_code"]!!.jsonPrimitive.content)
+        assertEquals("uizl", altObj["top1"]!!.jsonPrimitive.content)
+
+        // 4) 滑完单点辅码 -> accepted_with_aux
+        core.onSwipeSubmitted(trace, cands)
+        core.onManualLetterKey('Y')
+        core.onSessionEnded("preedit_empty")
+        assertEquals(3, lines.size)
+        val auxObj = Json.parseToJsonElement(lines[2]).jsonObject
+        assertEquals("accepted_with_aux", auxObj["outcome"]!!.jsonPrimitive.content)
+        assertEquals("y", auxObj["aux_suffix"]!!.jsonPrimitive.content)
+
+        // 5) 滑完秒按退格整词撤销 + 手敲补打（带退格修正）-> rejected_retyped
+        core.onSwipeSubmitted(trace, cands)
+        now += 400L
+        core.onSwipeWholeUndone()
+        now += 300L
+        core.onManualLetterKey('u')
+        core.onManualLetterKey('i')
+        core.onManualLetterKey('x')
+        core.onManualLetterKey('k')
+        core.onRetypeBackspace()
+        core.onManualLetterKey('l')
+        now += 600L
+        core.onSessionEnded("preedit_empty")
+        assertEquals(4, lines.size)
+        val retypeObj = Json.parseToJsonElement(lines[3]).jsonObject
+        assertEquals("rejected_retyped", retypeObj["outcome"]!!.jsonPrimitive.content)
+        assertEquals("uixl", retypeObj["label_code"]!!.jsonPrimitive.content)
+        assertEquals("uixl", retypeObj["retyped_code"]!!.jsonPrimitive.content)
+
+        // 6) 单点采样 JSON 合法性
+        core.onLetterTapSample(MoranTapSample('j', 0.6512, 0.5123, -0.0123, 0.0456, layout))
+        assertEquals(5, lines.size)
+        val tapObj = Json.parseToJsonElement(lines[4]).jsonObject
+        assertEquals("tap", tapObj["type"]!!.jsonPrimitive.content)
+        assertEquals("j", tapObj["ch"]!!.jsonPrimitive.content)
+
+        // 7) 密码框双保险静音且丢弃挂起缓存
+        core.onSwipeSubmitted(trace, cands)
+        core.onInputSessionStarted(isPassword = true)
+        core.onSwipeSubmitted(trace, cands)
+        core.onLetterTapSample(MoranTapSample('a', 0.1, 0.5, 0.0, 0.0, layout))
+        core.onSessionEnded("commit")
+        assertEquals(5, lines.size)
+        // 离开密码框也不应吐出密码框期间或之前的丢弃缓存
+        core.onInputSessionStarted(isPassword = false)
+        assertEquals(5, lines.size)
+    }
+
+    @Test
     fun testSwipeTrailPaintAlphaNeverSticksAtZeroAfterSameEndsFade() {
         // 模拟 Android/Skia Paint 行为：setColor 会覆盖 paintAlpha；带 Shader 绘制时最终透明度 = shaderAlpha * paintAlpha / 255
         var paintAlpha = 255
@@ -282,5 +387,296 @@ class MoranSwipeAlignmentTest {
         assertTrue(shaderEnabled)
         assertEquals(255, paintAlpha)
         assertEquals(52, (52 * paintAlpha) / 255)
+    }
+
+    private fun standardQwertyNormalizedCenters(): DoubleArray {
+        val rows = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
+        val rowOffsets = doubleArrayOf(0.05, 0.10, 0.20)
+        val rowYs = doubleArrayOf(1.0 / 6.0, 0.5, 5.0 / 6.0)
+        val out = DoubleArray(52)
+        for (r in rows.indices) {
+            val s = rows[r]
+            for (c in s.indices) {
+                val idx = s[c] - 'a'
+                out[idx * 2] = rowOffsets[r] + c * 0.10
+                out[idx * 2 + 1] = rowYs[r]
+            }
+        }
+        return out
+    }
+
+    @Test
+    fun testTapCorrectorDualScaleSigmasAndSafeCore() {
+        val (sxFull, syFull) = MoranTapCorrector.computeAdaptiveSigmas(108.0, 165.0, 3.0)
+        val (sx83, _) = MoranTapCorrector.computeAdaptiveSigmas(101.3, 195.6, 3.0)
+        val (sx77, _) = MoranTapCorrector.computeAdaptiveSigmas(93.9, 195.6, 3.0)
+        val (sx70, syLow) = MoranTapCorrector.computeAdaptiveSigmas(75.6, 120.0, 3.0)
+        assertTrue("Narrower keys should relax relative sigmaX: full=$sxFull vs 70=$sx70", sx70 > sx77 && sx77 > sx83 && sx83 > sxFull)
+        assertTrue("Shorter keys should relax relative sigmaY: full=$syFull vs low=$syLow", syLow > syFull)
+
+        val trieFile = java.io.File("src/main/res/raw/moran_swipe_trie.bin")
+        if (!trieFile.isFile) return
+        val trie = MoranBinaryTrie.load(trieFile.readBytes())
+        val corrector = MoranTapCorrector(MoranTapPriorProvider(trie))
+        val kc = standardQwertyNormalizedCenters()
+        val px = FloatArray(52) { i -> if (i % 2 == 0) (kc[i] * 939.0).toFloat() else (kc[i] * 587.0).toFloat() }
+
+        // 踩在物理键心安全核内（即使是不太可能的键 'x' 跟在 'w' 后），必须 100% 尊重物理原键
+        val xIdx = 'x' - 'a'
+        val safeDec = corrector.evaluateTap(
+            tapXNorm = kc[xIdx * 2] + 0.015,
+            tapYNorm = kc[xIdx * 2 + 1] - 0.03,
+            rawKeyIdx = xIdx,
+            prefix = "w",
+            keyCentersNorm = kc,
+            keyCentersPx = px,
+            keyWidthNorm = 0.10,
+            keyHeightNorm = 1.0 / 3.0,
+            keyWidthPx = 93.9,
+            keyHeightPx = 195.6,
+            density = 3.0,
+            strength = TapHeatmapStrength.Strong,
+            bucket = TapBiasBucket.Right,
+            useAdaptiveBias = false,
+            auxGuarded = false
+        )
+        assertFalse("Safe core tap must never be absorbed", safeDec.absorbed)
+        assertEquals(xIdx, safeDec.correctedKeyIdx)
+    }
+
+    @Test
+    fun testTapCorrectorSeamFixLongSentenceAndZeroAuxMiskill() {
+        val trieFile = java.io.File("src/main/res/raw/moran_swipe_trie.bin")
+        if (!trieFile.isFile) return
+        val trie = MoranBinaryTrie.load(trieFile.readBytes())
+        val prior = MoranTapPriorProvider(trie)
+        val corrector = MoranTapCorrector(prior)
+        val kc = standardQwertyNormalizedCenters()
+        val px = FloatArray(52) { i -> if (i % 2 == 0) (kc[i] * 939.0).toFloat() else (kc[i] * 587.0).toFloat() }
+
+        // 1) 奇数位韵母骑缝吸附：长句第 6 码（前 5 码为 "womnw"，待敲韵母 'o'，实际手指越过键缝刚踏入非法邻键 'p'）
+        assertTrue(prior.isValidSyllable('w' - 'a', 'o' - 'a'))
+        assertFalse(prior.isValidSyllable('w' - 'a', 'p' - 'a'))
+        val oIdx = 'o' - 'a'
+        val pIdx = 'p' - 'a'
+        val seamX = kc[oIdx * 2] * 0.42 + kc[pIdx * 2] * 0.58
+        val seamY = kc[oIdx * 2 + 1]
+        val seamDec = corrector.evaluateTap(
+            tapXNorm = seamX,
+            tapYNorm = seamY,
+            rawKeyIdx = pIdx,
+            prefix = "womnw",
+            keyCentersNorm = kc,
+            keyCentersPx = px,
+            keyWidthNorm = 0.10,
+            keyHeightNorm = 1.0 / 3.0,
+            keyWidthPx = 93.9,
+            keyHeightPx = 195.6,
+            density = 3.0,
+            strength = TapHeatmapStrength.Standard,
+            bucket = TapBiasBucket.Right,
+            useAdaptiveBias = false,
+            auxGuarded = false
+        )
+        assertTrue("Odd-position long-sentence seam into invalid final 'p' must snap to 'o'", seamDec.absorbed)
+        assertEquals(oIdx, seamDec.correctedKeyIdx)
+
+        // 2) 滑后补辅态（auxGuarded=true）：哪怕偏到边缘也不允许词频把冷门辅码 'p' 吸走
+        val auxDec = corrector.evaluateTap(
+            tapXNorm = seamX,
+            tapYNorm = seamY,
+            rawKeyIdx = pIdx,
+            prefix = "uiui",
+            keyCentersNorm = kc,
+            keyCentersPx = px,
+            keyWidthNorm = 0.10,
+            keyHeightNorm = 1.0 / 3.0,
+            keyWidthPx = 93.9,
+            keyHeightPx = 195.6,
+            density = 3.0,
+            strength = TapHeatmapStrength.Strong,
+            bucket = TapBiasBucket.Right,
+            useAdaptiveBias = false,
+            auxGuarded = true
+        )
+        assertFalse("Aux-guarded tap must have 0% miskill", auxDec.absorbed)
+        assertEquals(pIdx, auxDec.correctedKeyIdx)
+    }
+
+    @Test
+    fun testTapCorrectorBrokenCodeDoubleGuardProtectsValidNames() {
+        val trieFile = java.io.File("src/main/res/raw/moran_swipe_trie.bin")
+        if (!trieFile.isFile) return
+        val trie = MoranBinaryTrie.load(trieFile.readBytes())
+        val prior = MoranTapPriorProvider(trie)
+        val corrector = MoranTapCorrector(prior)
+        val kc = standardQwertyNormalizedCenters()
+
+        // 1) 真断码："wpmf"（自然码 "我们" 为 womf，'wp' 是非法死音节，第 2 键 'p' 落点偏向 'o'）-> 必须精准捞回 "womf"
+        val oIdx = 'o' - 'a'
+        val pIdx = 'p' - 'a'
+        val xs = doubleArrayOf(
+            kc[('w' - 'a') * 2],
+            kc[oIdx * 2] * 0.40 + kc[pIdx * 2] * 0.60,
+            kc[('m' - 'a') * 2],
+            kc[('f' - 'a') * 2]
+        )
+        val ys = doubleArrayOf(
+            kc[('w' - 'a') * 2 + 1],
+            kc[oIdx * 2 + 1],
+            kc[('m' - 'a') * 2 + 1],
+            kc[('f' - 'a') * 2 + 1]
+        )
+        val fixed = corrector.redecodeBrokenCode(
+            tapXsNorm = xs,
+            tapYsNorm = ys,
+            rawCode = "wpmf",
+            keyCentersNorm = kc,
+            keyWidthNorm = 0.10,
+            keyHeightNorm = 1.0 / 3.0,
+            keyWidthPx = 93.9,
+            keyHeightPx = 195.6,
+            density = 3.0,
+            bucket = TapBiasBucket.Right,
+            useAdaptiveBias = false,
+            rimeHasValidWordCand = false
+        )
+        assertNotNull(fixed)
+        assertEquals("womf", fixed!!.code)
+
+        // 2) 词典外但双拼音节全合法的生造人名（如 "molu" 若不在词典但 mo/lu 皆合法且 Rime 有候选）-> 0% 误杀
+        var oovValidName: String? = null
+        outer@ for (s1 in listOf("ma", "mo", "na", "lo", "ka", "pa", "tu")) {
+            for (s2 in listOf("ni", "lu", "sa", "ke", "po", "ti", "mu")) {
+                val cand = s1 + s2
+                if (prior.isValidShuangpinSequence(cand) && trie.lookupPreview(cand) == null) {
+                    oovValidName = cand
+                    break@outer
+                }
+            }
+        }
+        assertNotNull(oovValidName)
+        val nameCode = oovValidName!!
+        val nxs = DoubleArray(4) { i -> kc[(nameCode[i] - 'a') * 2] }
+        val nys = DoubleArray(4) { i -> kc[(nameCode[i] - 'a') * 2 + 1] }
+        val blocked = corrector.redecodeBrokenCode(
+            tapXsNorm = nxs,
+            tapYsNorm = nys,
+            rawCode = nameCode,
+            keyCentersNorm = kc,
+            keyWidthNorm = 0.10,
+            keyHeightNorm = 1.0 / 3.0,
+            keyWidthPx = 93.9,
+            keyHeightPx = 195.6,
+            density = 3.0,
+            bucket = TapBiasBucket.Full,
+            useAdaptiveBias = false,
+            rimeHasValidWordCand = true
+        )
+        assertNull("Valid shuangpin OOV name must never be overwritten when Rime has candidates", blocked)
+    }
+
+    @Test
+    fun testInputContextGuardAndOnlineBiasTracker() {
+        // 西文态、密码框、反查前缀全部静默
+        assertFalse(MoranInputContextGuard.extractMoranPrefix("womn", isAsciiMode = true, isPasswordField = false).first)
+        assertFalse(MoranInputContextGuard.extractMoranPrefix("womn", isAsciiMode = false, isPasswordField = true).first)
+        assertFalse(MoranInputContextGuard.extractMoranPrefix("`abc", isAsciiMode = false, isPasswordField = false).first)
+        assertFalse(MoranInputContextGuard.extractMoranPrefix("U123", isAsciiMode = false, isPasswordField = false).first)
+        assertFalse(MoranInputContextGuard.extractMoranPrefix("obh", isAsciiMode = false, isPasswordField = false).first)
+        val (ok, clean) = MoranInputContextGuard.extractMoranPrefix("wo mn", isAsciiMode = false, isPasswordField = false)
+        assertTrue(ok)
+        assertEquals("womn", clean)
+
+        assertTrue(MoranInputContextGuard.isEnglishOrAsciiState("keyboard-us", "en", "", "En", null))
+        assertTrue(MoranInputContextGuard.isEnglishOrAsciiState("rime", "zh", "西", "中", null))
+        assertTrue(MoranInputContextGuard.isEnglishOrAsciiState("rime", "zh", "魔然", "中", true))
+        assertFalse(MoranInputContextGuard.isEnglishOrAsciiState("rime", "zh", "魔然", "中", false))
+
+        // Online EMA 三桶隔离、限幅 ±0.18、一键重置
+        val tracker = MoranOnlineBiasTracker()
+        for (i in 0 until 80) {
+            tracker.observeCleanTap(TapBiasBucket.Right, 0.40, 0.45)
+        }
+        val right = tracker.get(TapBiasBucket.Right)
+        val full = tracker.get(TapBiasBucket.Full)
+        assertTrue("Bias must be clamped <= 0.18, got ${right.biasXKw}", right.biasXKw <= 0.180001)
+        assertTrue("Bias must be clamped <= 0.18, got ${right.biasYKh}", right.biasYKh <= 0.180001)
+        assertEquals(0.0, full.biasXKw, 1e-6)
+        tracker.resetAll()
+        assertEquals(0.0, tracker.get(TapBiasBucket.Right).biasXKw, 1e-6)
+        assertEquals(0, tracker.get(TapBiasBucket.Right).sampleCount)
+    }
+
+    @Test
+    fun testCoordinatorWholeUndoProtectsTelemetryAndTapSampleRecordsRawCh() {
+        val coord = MoranSwipeCoordinator()
+        val cands = listOf(
+            MoranSwipeCandidate("womn", "我们", -1.0, -1.0, 0),
+            MoranSwipeCandidate("womk", "我妈", -2.0, -2.0, 0)
+        )
+        assertEquals("womn", coord.onSwipeDecoded(cands))
+        assertTrue(coord.consumeBackspaceWholeUndo(isPreeditNonEmpty = true))
+        // 紧随整词退格 reset() 触发的异步 PreeditEmpty 必须被保护窗拦截，防止提前冲刷采样器待补打态
+        assertFalse(coord.onPreeditBecameEmpty())
+
+        // 断码胶囊双向切换
+        var latestChips: List<MoranSwipeCoordinator.AltChip> = emptyList()
+        coord.onAlternativesChanged = { latestChips = it }
+        coord.showBrokenCodeAlternative("womn", "我们", "wpmn", "wpmn")
+        assertEquals(1, latestChips.size)
+        assertEquals("wpmn", latestChips[0].code)
+        assertEquals("wpmn", coord.selectAlternative(1))
+
+        // MoranTapSample 增记 raw_ch 与 absorbed
+        val lines = ArrayList<String>()
+        val core = MoranTelemetryCore(emitLine = { lines.add(it) }, clockMs = { 1000L })
+        core.enabled = true
+        val lay = MoranKeyboardContext(1220, 2608, 3f, 939f, 587f, "Right", 77, 30, 100, 0)
+        core.onLetterTapSample(MoranTapSample('o', 0.89, 0.18, 0.04, 0.01, lay, rawCh = 'p', absorbed = true))
+        assertEquals(1, lines.size)
+        assertTrue(lines[0].contains("\"ch\":\"o\""))
+        assertTrue(lines[0].contains("\"raw_ch\":\"p\""))
+        assertTrue(lines[0].contains("\"absorbed\":true"))
+    }
+
+    @Test
+    fun testCollinearStraightSwipeInjects4CharAltWithoutOverwritingTop1() {
+        val trieFile = File("src/main/res/raw/moran_swipe_trie.bin")
+        if (!trieFile.isFile) return
+        val trie = MoranBinaryTrie.load(trieFile.readBytes())
+        val kc = standardQwertyNormalizedCenters()
+        // 构造只给 q 和 i 高发射概率的 CTC 矩阵（模拟匀速极直 q->i 拉线），验证 qi 保持 Top-1 且 qtui 自动补进 Top-3 紫边胶囊
+        val seqLen = 64
+        val vocab = 27
+        val logits = FloatArray(seqLen * vocab) { -12f }
+        for (t in 0 until seqLen) {
+            logits[t * vocab + 26] = -0.02f
+        }
+        logits[4 * vocab + ('q' - 'a')] = -0.02f
+        logits[4 * vocab + 26] = -6.0f
+        logits[58 * vocab + ('i' - 'a')] = -0.02f
+        logits[58 * vocab + 26] = -6.0f
+
+        val qx = kc[('q' - 'a') * 2]
+        val qy = kc[('q' - 'a') * 2 + 1]
+        val ix = kc[('i' - 'a') * 2]
+        val iy = kc[('i' - 'a') * 2 + 1]
+        val cands = trie.decode(
+            logEmissions = logits,
+            seqLen = seqLen,
+            vocabSize = vocab,
+            startX = qx,
+            startY = qy,
+            endX = ix,
+            endY = iy,
+            keyCenters = kc,
+            beamWidth = 40,
+            topK = 5,
+            straightness = 0.99
+        )
+        assertTrue(cands.size >= 3)
+        assertEquals("Top-1 must remain qi", "qi", cands[0].code)
+        assertTrue("qtui should be injected into Top-3 alt chips: ${cands.map { it.code }}", cands.take(3).any { it.code == "qtui" })
     }
 }

@@ -90,7 +90,7 @@ def _load_thumb_field(summary_path: pathlib.Path) -> Tuple[Tuple[float, float, f
     if summary_path.is_file():
         try:
             d = json.loads(summary_path.read_text(encoding="utf-8"))
-            tf = d.get("audit", {}).get("thumb_field", {})
+            tf = d.get("thumb_field_dominant") or d.get("audit", {}).get("thumb_field", {})
             wx = tf.get("wx")
             wy = tf.get("wy")
             if isinstance(wx, list) and len(wx) == 3 and isinstance(wy, list) and len(wy) == 3:
@@ -534,7 +534,7 @@ class BinaryMoranTrieDecoder:
         freq_weight: float = 0.85,
         fixed_bonus: float = 0.05,
         char_aux_penalty: float = 0.35,
-        short4_penalty: float = 0.55,
+        short4_penalty: float = 0.35,
         endpoint_weight: float = 0.35,
         topk_chars_per_step: int = 10,
     ) -> List[dict]:

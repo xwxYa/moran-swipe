@@ -52,6 +52,9 @@ def apply_all(
         "MoranSwipeOverlayView.kt",
         "MoranSwipeCoordinator.kt",
         "MoranSwipeGestureController.kt",
+        "MoranTelemetryRecorder.kt",
+        "MoranTapCorrector.kt",
+        "MoranTapDebugOverlayView.kt",
         "MoranOneHandedLayout.kt",
         "MoranOneHandedSideBar.kt",
         "MoranOneHandedResizeOverlayView.kt",
@@ -60,6 +63,8 @@ def apply_all(
 
     shutil.copy2(m3_root / "kotlin/OneHandedMode.kt", app_java / "input/keyboard/OneHandedMode.kt")
     shutil.copy2(m3_root / "kotlin/SwipeTrailStyle.kt", app_java / "input/keyboard/SwipeTrailStyle.kt")
+    shutil.copy2(m3_root / "kotlin/TapHeatmapMode.kt", app_java / "input/keyboard/TapHeatmapMode.kt")
+    shutil.copy2(m3_root / "kotlin/BrokenCodeMode.kt", app_java / "input/keyboard/BrokenCodeMode.kt")
 
     test_pkg = app_test / "input/moran"
     test_pkg.mkdir(parents=True, exist_ok=True)
@@ -84,9 +89,18 @@ def apply_all(
             "-dontwarn ai.onnxruntime.**\n"
             "-keep enum org.fcitx.fcitx5.android.input.keyboard.OneHandedMode { *; }\n"
             "-keep enum org.fcitx.fcitx5.android.input.keyboard.SwipeTrailStyle { *; }\n"
+            "-keep enum org.fcitx.fcitx5.android.input.keyboard.TapHeatmapMode { *; }\n"
+            "-keep enum org.fcitx.fcitx5.android.input.keyboard.BrokenCodeMode { *; }\n"
         )
         proguard_path.write_text(proguard_existing + addition, encoding="utf-8", newline="\n")
         print("PATCHED: proguard-rules.pro")
+    elif "TapHeatmapMode" not in proguard_existing:
+        addition = (
+            "-keep enum org.fcitx.fcitx5.android.input.keyboard.TapHeatmapMode { *; }\n"
+            "-keep enum org.fcitx.fcitx5.android.input.keyboard.BrokenCodeMode { *; }\n"
+        )
+        proguard_path.write_text(proguard_existing + addition, encoding="utf-8", newline="\n")
+        print("PATCHED: proguard-rules.pro (+M4-A enums)")
     else:
         print("SKIP (already patched): proguard-rules.pro")
 
@@ -226,7 +240,32 @@ def apply_all(
             '    <string name="swipe_trail_hidden">Hidden</string>\n',
             '    <string name="swipe_trail_hidden">Hidden</string>\n'
             '    <string name="one_handed_horizontal_bias">One-handed horizontal position</string>\n'
-            '    <string name="one_handed_resize">Resize keyboard</string>\n',
+            '    <string name="one_handed_resize">Resize keyboard</string>\n'
+            '    <string name="moran_telemetry_enabled">Local swipe &amp; tap logging</string>\n'
+            '    <string name="moran_telemetry_enabled_summary">Save local anonymous coordinates for personal fine-tuning (off in password fields)</string>\n',
+        )
+    )
+    print(
+        patch_once(
+            app_res / "values/strings.xml",
+            'name="tap_heatmap_mode"',
+            '    <string name="moran_telemetry_enabled_summary">Save local anonymous coordinates for personal fine-tuning (off in password fields)</string>\n',
+            '    <string name="moran_telemetry_enabled_summary">Save local anonymous coordinates for personal fine-tuning (off in password fields)</string>\n'
+            '    <string name="tap_heatmap_mode">Dynamic key hitbox</string>\n'
+            '    <string name="tap_heatmap_off">Off</string>\n'
+            '    <string name="tap_heatmap_light">Light</string>\n'
+            '    <string name="tap_heatmap_standard">Standard</string>\n'
+            '    <string name="tap_heatmap_strong">Strong</string>\n'
+            '    <string name="broken_code_mode">Smart typo recovery</string>\n'
+            '    <string name="broken_code_off">Off</string>\n'
+            '    <string name="broken_code_chip_only">Chip suggestion only</string>\n'
+            '    <string name="broken_code_auto_correct">Auto-correct broken code</string>\n'
+            '    <string name="tap_adaptive_bias_enabled">Local thumb offset learning</string>\n'
+            '    <string name="tap_adaptive_bias_summary">Silently adapt per-layout tap bias locally (Full / Left / Right)</string>\n'
+            '    <string name="tap_adaptive_bias_reset">Reset learned thumb offset</string>\n'
+            '    <string name="tap_adaptive_bias_reset_summary">Toggle once to clear all locally learned tap biases</string>\n'
+            '    <string name="tap_debug_overlay_enabled">Dynamic hitbox debug overlay</string>\n'
+            '    <string name="tap_debug_overlay_summary">Show translucent predicted key heatboxes and raw tap points</string>\n',
         )
     )
     print(
@@ -263,7 +302,32 @@ def apply_all(
             '    <string name="swipe_trail_hidden">隐藏轨迹</string>\n',
             '    <string name="swipe_trail_hidden">隐藏轨迹</string>\n'
             '    <string name="one_handed_horizontal_bias">单手水平偏移</string>\n'
-            '    <string name="one_handed_resize">自由调整键盘</string>\n',
+            '    <string name="one_handed_resize">自由调整键盘</string>\n'
+            '    <string name="moran_telemetry_enabled">本地滑行与点按训练采样</string>\n'
+            '    <string name="moran_telemetry_enabled_summary">仅存本机应用目录，遇密码框自动静音，用于个人模型微调</string>\n',
+        )
+    )
+    print(
+        patch_once(
+            app_res / "values-zh-rCN/strings.xml",
+            'name="tap_heatmap_mode"',
+            '    <string name="moran_telemetry_enabled_summary">仅存本机应用目录，遇密码框自动静音，用于个人模型微调</string>\n',
+            '    <string name="moran_telemetry_enabled_summary">仅存本机应用目录，遇密码框自动静音，用于个人模型微调</string>\n'
+            '    <string name="tap_heatmap_mode">动态按键热区强度</string>\n'
+            '    <string name="tap_heatmap_off">关闭</string>\n'
+            '    <string name="tap_heatmap_light">轻</string>\n'
+            '    <string name="tap_heatmap_standard">标准</string>\n'
+            '    <string name="tap_heatmap_strong">强</string>\n'
+            '    <string name="broken_code_mode">智能断码纠错</string>\n'
+            '    <string name="broken_code_off">关闭</string>\n'
+            '    <string name="broken_code_chip_only">仅胶囊提示</string>\n'
+            '    <string name="broken_code_auto_correct">断码自动纠正</string>\n'
+            '    <string name="tap_adaptive_bias_enabled">本地拇指偏置自适应</string>\n'
+            '    <string name="tap_adaptive_bias_summary">纯本地按全宽/左手/右手分桶微幅贴合个人按压偏移</string>\n'
+            '    <string name="tap_adaptive_bias_reset">重置本地拇指偏置</string>\n'
+            '    <string name="tap_adaptive_bias_reset_summary">轻点一次即清零全部本地自学习偏置并自动归位</string>\n'
+            '    <string name="tap_debug_overlay_enabled">动态热区调试浮层</string>\n'
+            '    <string name="tap_debug_overlay_summary">在键盘叠加半透明预测热区框、真实落点红点与吸附连线</string>\n',
         )
     )
 
@@ -274,9 +338,21 @@ def apply_all(
             app_prefs,
             "import org.fcitx.fcitx5.android.input.keyboard.SwipeTrailStyle",
             "import org.fcitx.fcitx5.android.input.keyboard.SwipeSymbolDirection\n",
+            "import org.fcitx.fcitx5.android.input.keyboard.BrokenCodeMode\n"
             "import org.fcitx.fcitx5.android.input.keyboard.OneHandedMode\n"
             "import org.fcitx.fcitx5.android.input.keyboard.SwipeSymbolDirection\n"
+            "import org.fcitx.fcitx5.android.input.keyboard.SwipeTrailStyle\n"
+            "import org.fcitx.fcitx5.android.input.keyboard.TapHeatmapMode\n",
+        )
+    )
+    print(
+        patch_once(
+            app_prefs,
+            "import org.fcitx.fcitx5.android.input.keyboard.TapHeatmapMode",
             "import org.fcitx.fcitx5.android.input.keyboard.SwipeTrailStyle\n",
+            "import org.fcitx.fcitx5.android.input.keyboard.BrokenCodeMode\n"
+            "import org.fcitx.fcitx5.android.input.keyboard.SwipeTrailStyle\n"
+            "import org.fcitx.fcitx5.android.input.keyboard.TapHeatmapMode\n",
         )
     )
     print(
@@ -292,6 +368,10 @@ def apply_all(
             '        val moranSwipeEnabled = switch(\n'
             '            R.string.moran_swipe_enabled, "moran_swipe_enabled", true\n'
             "        )\n\n"
+            "        val moranTelemetryEnabled = switch(\n"
+            '            R.string.moran_telemetry_enabled, "moran_telemetry_enabled", false,\n'
+            "            R.string.moran_telemetry_enabled_summary\n"
+            "        )\n\n"
             "        val swipeTrailStyle = enumList(\n"
             '            R.string.swipe_trail_style, "swipe_trail_style", SwipeTrailStyle.ThemeRibbon\n'
             "        ) { moranSwipeEnabled.getValue() }\n\n"
@@ -303,7 +383,25 @@ def apply_all(
             "        ) { oneHandedMode.getValue() != OneHandedMode.Off }\n\n"
             "        val oneHandedHorizontalBias = int(\n"
             '            R.string.one_handed_horizontal_bias, "one_handed_horizontal_bias", 100, 0, 100, "%"\n'
-            "        ) { oneHandedMode.getValue() != OneHandedMode.Off }\n",
+            "        ) { oneHandedMode.getValue() != OneHandedMode.Off }\n\n"
+            "        val tapHeatmapMode = enumList(\n"
+            '            R.string.tap_heatmap_mode, "tap_heatmap_mode", TapHeatmapMode.Standard\n'
+            "        )\n\n"
+            "        val brokenCodeMode = enumList(\n"
+            '            R.string.broken_code_mode, "broken_code_mode", BrokenCodeMode.ChipOnly\n'
+            "        )\n\n"
+            "        val tapAdaptiveBiasEnabled = switch(\n"
+            '            R.string.tap_adaptive_bias_enabled, "tap_adaptive_bias_enabled", true,\n'
+            "            R.string.tap_adaptive_bias_summary\n"
+            "        )\n\n"
+            "        val tapAdaptiveBiasReset = switch(\n"
+            '            R.string.tap_adaptive_bias_reset, "tap_adaptive_bias_reset", false,\n'
+            "            R.string.tap_adaptive_bias_reset_summary\n"
+            "        ) { tapAdaptiveBiasEnabled.getValue() }\n\n"
+            "        val tapDebugOverlayEnabled = switch(\n"
+            '            R.string.tap_debug_overlay_enabled, "tap_debug_overlay_enabled", false,\n'
+            "            R.string.tap_debug_overlay_summary\n"
+            "        )\n",
         )
     )
     # 兼容老版本补丁树：把旧 65..95 范围升到 60..97 并补 oneHandedHorizontalBias
@@ -319,7 +417,25 @@ def apply_all(
             "        ) { oneHandedMode.getValue() != OneHandedMode.Off }\n\n"
             "        val oneHandedHorizontalBias = int(\n"
             '            R.string.one_handed_horizontal_bias, "one_handed_horizontal_bias", 100, 0, 100, "%"\n'
-            "        ) { oneHandedMode.getValue() != OneHandedMode.Off }\n",
+            "        ) { oneHandedMode.getValue() != OneHandedMode.Off }\n\n"
+            "        val tapHeatmapMode = enumList(\n"
+            '            R.string.tap_heatmap_mode, "tap_heatmap_mode", TapHeatmapMode.Standard\n'
+            "        )\n\n"
+            "        val brokenCodeMode = enumList(\n"
+            '            R.string.broken_code_mode, "broken_code_mode", BrokenCodeMode.ChipOnly\n'
+            "        )\n\n"
+            "        val tapAdaptiveBiasEnabled = switch(\n"
+            '            R.string.tap_adaptive_bias_enabled, "tap_adaptive_bias_enabled", true,\n'
+            "            R.string.tap_adaptive_bias_summary\n"
+            "        )\n\n"
+            "        val tapAdaptiveBiasReset = switch(\n"
+            '            R.string.tap_adaptive_bias_reset, "tap_adaptive_bias_reset", false,\n'
+            "            R.string.tap_adaptive_bias_reset_summary\n"
+            "        ) { tapAdaptiveBiasEnabled.getValue() }\n\n"
+            "        val tapDebugOverlayEnabled = switch(\n"
+            '            R.string.tap_debug_overlay_enabled, "tap_debug_overlay_enabled", false,\n'
+            "            R.string.tap_debug_overlay_summary\n"
+            "        )\n",
         )
     )
 
@@ -899,10 +1015,19 @@ def apply_all(
             "import org.fcitx.fcitx5.android.input.picker.PickerWindow\n\n"
             "sealed class KeyAction {\n",
             "import org.fcitx.fcitx5.android.input.moran.MoranSwipeCandidate\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeTrace\n"
             "import org.fcitx.fcitx5.android.input.picker.PickerWindow\n\n"
             "sealed class KeyAction {\n\n"
-            "    data class MoranSwipeAction(val candidates: List<MoranSwipeCandidate>) : KeyAction()\n\n"
-            "    data class MoranSwipeSelectAltAction(val candidateIndex: Int) : KeyAction()\n",
+            "    data class MoranSwipeAction(\n"
+            "        val candidates: List<MoranSwipeCandidate>,\n"
+            "        val trace: MoranSwipeTrace? = null\n"
+            "    ) : KeyAction()\n\n"
+            "    data class MoranSwipeSelectAltAction(val candidateIndex: Int) : KeyAction()\n\n"
+            "    data class MoranBrokenCodeAutoFixAction(\n"
+            "        val rawCode: String,\n"
+            "        val fixedCode: String,\n"
+            "        val fixedPreview: String\n"
+            "    ) : KeyAction()\n",
         )
     )
 
@@ -915,8 +1040,15 @@ def apply_all(
             "import android.view.View\n",
             "import android.view.MotionEvent\n"
             "import android.view.View\n"
+            "import org.fcitx.fcitx5.android.input.moran.BrokenCodeCorrectionMode\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranInputContextGuard\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranKeyboardContext\n"
             "import org.fcitx.fcitx5.android.input.moran.MoranSwipeGestureController\n"
-            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeOverlayView\n",
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeOverlayView\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranTapDebugOverlayView\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranTelemetryRecorder\n"
+            "import org.fcitx.fcitx5.android.input.moran.RecordedTapPoint\n"
+            "import org.fcitx.fcitx5.android.input.moran.TapBiasBucket\n",
         )
     )
     print(
@@ -925,21 +1057,162 @@ def apply_all(
             "private val swipeController",
             "    private val keepLettersUppercase by AppPrefs.getInstance().keyboard.keepLettersUppercase\n",
             "    private val keepLettersUppercase by AppPrefs.getInstance().keyboard.keepLettersUppercase\n"
-            "    private val moranSwipeEnabled by AppPrefs.getInstance().keyboard.moranSwipeEnabled\n\n"
-            "    var moranSwipeSuspendedForPassword: Boolean = false\n\n"
+            "    private val moranSwipeEnabled by AppPrefs.getInstance().keyboard.moranSwipeEnabled\n"
+            "    private val moranTelemetryEnabled by AppPrefs.getInstance().keyboard.moranTelemetryEnabled\n"
+            "    private val tapHeatmapMode by AppPrefs.getInstance().keyboard.tapHeatmapMode\n"
+            "    private val brokenCodeMode by AppPrefs.getInstance().keyboard.brokenCodeMode\n"
+            "    private val tapAdaptiveBiasEnabled by AppPrefs.getInstance().keyboard.tapAdaptiveBiasEnabled\n"
+            "    private val tapAdaptiveBiasReset = AppPrefs.getInstance().keyboard.tapAdaptiveBiasReset\n"
+            "    private val tapDebugOverlayEnabled by AppPrefs.getInstance().keyboard.tapDebugOverlayEnabled\n"
+            "    private val telemetryRecorder = MoranTelemetryRecorder.getInstance(context)\n\n"
+            "    var moranSwipeSuspendedForPassword: Boolean = false\n"
+            "    var onBrokenCodeSuggestionChip: ((rawCode: String, fixedCode: String, fixedPreview: String) -> Unit)? = null\n\n"
+            "    private val tapStrokeBuffer = ArrayList<RecordedTapPoint>(12)\n"
+            "    private var tapSessionHadBackspace = false\n"
+            "    private var tapSessionHadBrokenFix = false\n"
+            "    private var lastBrokenEvalCode = \"\"\n\n"
             "    private val swipeController = MoranSwipeGestureController(\n"
             "        context = context,\n"
             "        keyboardRoot = this,\n"
-            "        onCancelNativeTouch = { cancelEv -> super.dispatchTouchEvent(cancelEv) },\n"
-            "        onSwipeDecoded = { candidates ->\n"
-            "            onAction(KeyAction.MoranSwipeAction(candidates), KeyActionListener.Source.Keyboard)\n"
+            "        onDispatchNativeTouch = { nativeEv -> super.dispatchTouchEvent(nativeEv) },\n"
+            "        onSwipeDecoded = { candidates, trace ->\n"
+            "            clearTapStrokeSession()\n"
+            "            onAction(KeyAction.MoranSwipeAction(candidates, trace), KeyActionListener.Source.Keyboard)\n"
             "        }\n"
-            "    )\n\n"
-            "    fun bindSwipeOverlay(overlay: MoranSwipeOverlayView?) {\n"
+            "    ).apply {\n"
+            "        layoutContextProvider = { alphaW, alphaH ->\n"
+            "            val dm = context.resources.displayMetrics\n"
+            "            val kp = AppPrefs.getInstance().keyboard\n"
+            "            MoranKeyboardContext(\n"
+            "                screenW = dm.widthPixels,\n"
+            "                screenH = dm.heightPixels,\n"
+            "                density = dm.density,\n"
+            "                alphaW = alphaW,\n"
+            "                alphaH = alphaH,\n"
+            "                oneHandedMode = kp.oneHandedMode.getValue().name,\n"
+            "                widthPercent = kp.oneHandedWidthPercent.getValue(),\n"
+            "                heightPercent = kp.keyboardHeightPercent.getValue(),\n"
+            "                horizontalBias = kp.oneHandedHorizontalBias.getValue(),\n"
+            "                bottomPaddingDp = kp.keyboardBottomPadding.getValue()\n"
+            "            )\n"
+            "        }\n"
+            "        oneHandedBucketProvider = {\n"
+            "            TapBiasBucket.fromOneHandedModeName(AppPrefs.getInstance().keyboard.oneHandedMode.getValue().name)\n"
+            "        }\n"
+            "        onLetterTapSample = { sample ->\n"
+            "            telemetryRecorder.onLetterTapSample(sample)\n"
+            "        }\n"
+            "        onLetterTapCommitted = { pt ->\n"
+            "            if (tapStrokeBuffer.size < 12) {\n"
+            "                tapStrokeBuffer.add(pt)\n"
+            "            }\n"
+            "        }\n"
+            "    }\n\n"
+            "    fun bindSwipeOverlay(overlay: MoranSwipeOverlayView?, debugOverlay: MoranTapDebugOverlayView? = null) {\n"
             "        swipeController.overlayView = overlay\n"
+            "        swipeController.debugOverlayView = debugOverlay\n"
+            "        swipeController.tapDebugOverlayEnabled = tapDebugOverlayEnabled\n"
+            "        swipeController.refreshDebugHeatmap()\n"
+            "    }\n\n"
+            "    fun onTapBackspacePressed() {\n"
+            "        tapSessionHadBackspace = true\n"
+            "        if (tapStrokeBuffer.isNotEmpty()) {\n"
+            "            tapStrokeBuffer.removeAt(tapStrokeBuffer.size - 1)\n"
+            "        }\n"
+            "    }\n\n"
+            "    fun clearTapStrokeSession() {\n"
+            "        tapStrokeBuffer.clear()\n"
+            "        tapSessionHadBackspace = false\n"
+            "        tapSessionHadBrokenFix = false\n"
+            "        lastBrokenEvalCode = \"\"\n"
+            "    }\n\n"
+            "    fun updateFcitxTapContext(\n"
+            "        rawPreedit: String,\n"
+            "        isAsciiMode: Boolean,\n"
+            "        isAuxGuarded: Boolean,\n"
+            "        rimeHasValidWordCand: Boolean\n"
+            "    ) {\n"
+            "        swipeController.isPasswordSuspended = moranSwipeSuspendedForPassword\n"
+            "        swipeController.isAsciiMode = isAsciiMode\n"
+            "        swipeController.currentRawPreedit = rawPreedit\n"
+            "        swipeController.isAuxGuardedAfterSwipe = isAuxGuarded\n"
+            "        swipeController.tapHeatmapStrength = tapHeatmapMode.strength\n"
+            "        swipeController.brokenCodeMode = brokenCodeMode.mode\n"
+            "        swipeController.tapAdaptiveBiasEnabled = tapAdaptiveBiasEnabled\n"
+            "        swipeController.tapDebugOverlayEnabled = tapDebugOverlayEnabled\n"
+            "        swipeController.refreshDebugHeatmap()\n\n"
+            "        val (ctxActive, prefix) = MoranInputContextGuard.extractMoranPrefix(\n"
+            "            rawPreedit, isAsciiMode, moranSwipeSuspendedForPassword\n"
+            "        )\n"
+            "        if (!ctxActive || prefix.isEmpty()) return\n"
+            "        val bcMode = brokenCodeMode.mode\n"
+            "        if (bcMode == BrokenCodeCorrectionMode.Off || isAuxGuarded) return\n"
+            "        if (prefix.length !in 4..10 || prefix == lastBrokenEvalCode) return\n"
+            "        if (tapStrokeBuffer.size != prefix.length || !swipeController.hasGeometryReady()) return\n"
+            "        val corrector = swipeController.engine.tapCorrector ?: return\n\n"
+            "        lastBrokenEvalCode = prefix\n"
+            "        val xs = DoubleArray(prefix.length) { tapStrokeBuffer[it].normX }\n"
+            "        val ys = DoubleArray(prefix.length) { tapStrokeBuffer[it].normY }\n"
+            "        val bucket = TapBiasBucket.fromOneHandedModeName(\n"
+            "            AppPrefs.getInstance().keyboard.oneHandedMode.getValue().name\n"
+            "        )\n"
+            "        val best = corrector.redecodeBrokenCode(\n"
+            "            tapXsNorm = xs,\n"
+            "            tapYsNorm = ys,\n"
+            "            rawCode = prefix,\n"
+            "            keyCentersNorm = swipeController.copyNormalizedKeyCenters(),\n"
+            "            keyWidthNorm = swipeController.currentKeyWidthNorm(),\n"
+            "            keyHeightNorm = swipeController.currentKeyHeightNorm(),\n"
+            "            keyWidthPx = swipeController.currentKeyWidthPx(),\n"
+            "            keyHeightPx = swipeController.currentKeyHeightPx(),\n"
+            "            density = context.resources.displayMetrics.density.toDouble(),\n"
+            "            bucket = bucket,\n"
+            "            useAdaptiveBias = tapAdaptiveBiasEnabled,\n"
+            "            rimeHasValidWordCand = rimeHasValidWordCand\n"
+            "        ) ?: return\n\n"
+            "        tapSessionHadBrokenFix = true\n"
+            "        if (bcMode == BrokenCodeCorrectionMode.AutoCorrect) {\n"
+            "            onAction(\n"
+            "                KeyAction.MoranBrokenCodeAutoFixAction(prefix, best.code, best.preview),\n"
+            "                KeyActionListener.Source.Keyboard\n"
+            "            )\n"
+            "        } else {\n"
+            "            onBrokenCodeSuggestionChip?.invoke(prefix, best.code, best.preview)\n"
+            "        }\n"
+            "    }\n\n"
+            "    fun onFcitxPreeditBecameEmpty() {\n"
+            "        if (\n"
+            "            tapAdaptiveBiasEnabled &&\n"
+            "            !moranSwipeSuspendedForPassword &&\n"
+            "            !swipeController.isAsciiMode &&\n"
+            "            !tapSessionHadBackspace &&\n"
+            "            !tapSessionHadBrokenFix &&\n"
+            "            tapStrokeBuffer.size >= 2\n"
+            "        ) {\n"
+            "            for (pt in tapStrokeBuffer) {\n"
+            "                if (!pt.absorbed) {\n"
+            "                    swipeController.engine.observeCleanTapBias(pt.bucket, pt.dxKw, pt.dyKh)\n"
+            "                }\n"
+            "            }\n"
+            "        }\n"
+            "        clearTapStrokeSession()\n"
+            "        swipeController.currentRawPreedit = \"\"\n"
+            "        swipeController.isAuxGuardedAfterSwipe = false\n"
+            "        swipeController.refreshDebugHeatmap()\n"
             "    }\n\n"
             "    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {\n"
+            "        if (tapAdaptiveBiasReset.getValue()) {\n"
+            "            swipeController.engine.resetAdaptiveTapBias()\n"
+            "            tapAdaptiveBiasReset.setValue(false)\n"
+            "        }\n"
+            "        telemetryRecorder.setEnabled(moranTelemetryEnabled)\n"
+            "        swipeController.isPasswordSuspended = moranSwipeSuspendedForPassword\n"
             "        swipeController.enabled = moranSwipeEnabled && !moranSwipeSuspendedForPassword\n"
+            "        swipeController.captureTrace = moranTelemetryEnabled && !moranSwipeSuspendedForPassword\n"
+            "        swipeController.tapHeatmapStrength = tapHeatmapMode.strength\n"
+            "        swipeController.brokenCodeMode = brokenCodeMode.mode\n"
+            "        swipeController.tapAdaptiveBiasEnabled = tapAdaptiveBiasEnabled\n"
+            "        swipeController.tapDebugOverlayEnabled = tapDebugOverlayEnabled\n"
             "        if (swipeController.onDispatchTouchEvent(ev)) {\n"
             "            return true\n"
             "        }\n"
@@ -965,16 +1238,22 @@ def apply_all(
         )
     )
 
-    # 9) KeyboardWindow.kt: 叠加 MoranSwipeOverlayView 并在密码框挂起滑行
+    # 9) KeyboardWindow.kt: 叠加 MoranSwipeOverlayView + MoranTapDebugOverlayView、订阅真实 preedit/ascii/candidate 流
     kb_win = app_java / "input/keyboard/KeyboardWindow.kt"
     print(
         patch_once(
             kb_win,
             "import org.fcitx.fcitx5.android.input.moran.MoranSwipeOverlayView",
             "import org.fcitx.fcitx5.android.core.CapabilityFlags\n",
+            "import org.fcitx.fcitx5.android.core.Action\n"
             "import org.fcitx.fcitx5.android.core.CapabilityFlag\n"
             "import org.fcitx.fcitx5.android.core.CapabilityFlags\n"
-            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeOverlayView\n",
+            "import org.fcitx.fcitx5.android.core.FcitxEvent\n"
+            "import org.fcitx.fcitx5.android.core.FormattedText\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranInputContextGuard\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeOverlayView\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranTapDebugOverlayView\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranTelemetryRecorder\n",
         )
     )
     print(
@@ -983,7 +1262,13 @@ def apply_all(
             "private lateinit var swipeOverlay: MoranSwipeOverlayView",
             "    private lateinit var keyboardView: FrameLayout\n",
             "    private lateinit var keyboardView: FrameLayout\n"
-            "    private lateinit var swipeOverlay: MoranSwipeOverlayView\n",
+            "    private lateinit var swipeOverlay: MoranSwipeOverlayView\n"
+            "    private lateinit var tapDebugOverlay: MoranTapDebugOverlayView\n"
+            "    private var latestRawPreedit: String = \"\"\n"
+            "    private var latestAsciiMode: Boolean = false\n"
+            "    private var latestAsciiStatusChecked: Boolean? = null\n"
+            "    private var latestImeEntry: InputMethodEntry? = null\n"
+            "    private var latestRimeHasValidWordCand: Boolean = true\n",
         )
     )
     print(
@@ -998,7 +1283,11 @@ def apply_all(
             "    override fun onCreateView(): View {\n"
             "        keyboardView = context.frameLayout(R.id.keyboard_view)\n"
             "        swipeOverlay = MoranSwipeOverlayView(context, theme)\n"
-            "        keyboardView.apply { add(swipeOverlay, lParams(matchParent, matchParent)) }\n"
+            "        tapDebugOverlay = MoranTapDebugOverlayView(context)\n"
+            "        keyboardView.apply {\n"
+            "            add(tapDebugOverlay, lParams(matchParent, matchParent))\n"
+            "            add(swipeOverlay, lParams(matchParent, matchParent))\n"
+            "        }\n"
             "        attachLayout(TextKeyboard.Name)\n"
             "        return keyboardView\n"
             "    }\n",
@@ -1018,12 +1307,23 @@ def apply_all(
             "            it.popupActionListener = popupActionListener\n"
             "            keyboardView.apply { add(it, lParams(matchParent, matchParent)) }\n"
             "            if (it is TextKeyboard) {\n"
-            "                it.bindSwipeOverlay(swipeOverlay)\n"
+            "                it.onBrokenCodeSuggestionChip = { rawCode, fixedCode, fixedPreview ->\n"
+            "                    commonKeyActionListener.swipeCoordinator.showBrokenCodeAlternative(\n"
+            "                        activeCode = rawCode,\n"
+            "                        activePreview = rawCode,\n"
+            "                        altCode = fixedCode,\n"
+            "                        altPreview = fixedPreview\n"
+            "                    )\n"
+            "                }\n"
+            "                commonKeyActionListener.onTapBackspaceHook = { it.onTapBackspacePressed() }\n"
+            "                it.bindSwipeOverlay(swipeOverlay, tapDebugOverlay)\n"
+            "                tapDebugOverlay.bringToFront()\n"
             "                swipeOverlay.visibility = View.VISIBLE\n"
             "                swipeOverlay.bringToFront()\n"
             "            } else {\n"
             "                swipeOverlay.clearTrail()\n"
             "                swipeOverlay.visibility = View.GONE\n"
+            "                tapDebugOverlay.setDebugEnabled(false)\n"
             "            }\n"
             "            it.onAttach()\n",
         )
@@ -1040,9 +1340,39 @@ def apply_all(
             "        }\n"
             "        switchLayout(targetLayout, remember = false)\n"
             "    }\n",
+            "    private fun pushTapContextToTextKeyboard() {\n"
+            "        val tk = keyboards[TextKeyboard.Name] as? TextKeyboard ?: return\n"
+            "        val auxGuarded = commonKeyActionListener.swipeCoordinator.activeCode() != null\n"
+            "        ContextCompat.getMainExecutor(service).execute {\n"
+            "            tk.updateFcitxTapContext(\n"
+            "                rawPreedit = latestRawPreedit,\n"
+            "                isAsciiMode = latestAsciiMode,\n"
+            "                isAuxGuarded = auxGuarded,\n"
+            "                rimeHasValidWordCand = latestRimeHasValidWordCand\n"
+            "            )\n"
+            "        }\n"
+            "    }\n\n"
+            "    private fun recomputeAsciiMode() {\n"
+            "        val ime = latestImeEntry\n"
+            "        latestAsciiMode = MoranInputContextGuard.isEnglishOrAsciiState(\n"
+            "            imeUniqueName = ime?.uniqueName ?: \"\",\n"
+            "            imeLanguageCode = ime?.languageCode ?: \"\",\n"
+            "            imeSubModeLabel = ime?.subMode?.label ?: \"\",\n"
+            "            imeLabel = ime?.label ?: \"\",\n"
+            "            asciiStatusChecked = latestAsciiStatusChecked\n"
+            "        )\n"
+            "    }\n\n"
             "    override fun onStartInput(info: EditorInfo, capFlags: CapabilityFlags) {\n"
-            "        val isPwd = capFlags.has(CapabilityFlag.Password)\n"
-            "        (keyboards[TextKeyboard.Name] as? TextKeyboard)?.moranSwipeSuspendedForPassword = isPwd\n"
+            "        val capPwd = capFlags.has(CapabilityFlag.Password)\n"
+            "        val isPwd = MoranTelemetryRecorder.isPasswordInput(info, capPwd)\n"
+            "        val tk = keyboards[TextKeyboard.Name] as? TextKeyboard\n"
+            "        tk?.moranSwipeSuspendedForPassword = isPwd\n"
+            "        tk?.clearTapStrokeSession()\n"
+            "        latestRawPreedit = \"\"\n"
+            "        commonKeyActionListener.telemetryRecorder.setEnabled(\n"
+            "            AppPrefs.getInstance().keyboard.moranTelemetryEnabled.getValue()\n"
+            "        )\n"
+            "        commonKeyActionListener.telemetryRecorder.onInputSessionStarted(info, capPwd)\n"
             "        commonKeyActionListener.swipeCoordinator.clear()\n"
             "        val targetLayout = when (info.inputType and InputType.TYPE_MASK_CLASS) {\n"
             "            InputType.TYPE_CLASS_NUMBER -> NumberKeyboard.Name\n"
@@ -1050,6 +1380,64 @@ def apply_all(
             "            else -> TextKeyboard.Name\n"
             "        }\n"
             "        switchLayout(targetLayout, remember = false)\n"
+            "        pushTapContextToTextKeyboard()\n"
+            "    }\n\n"
+            "    override fun onInputPanelUpdate(data: FcitxEvent.InputPanelEvent.Data) {\n"
+            "        val s = data.preedit.toString()\n"
+            "        if (s.isNotEmpty() || latestRawPreedit.isNotEmpty()) {\n"
+            "            latestRawPreedit = s\n"
+            "            pushTapContextToTextKeyboard()\n"
+            "        }\n"
+            "    }\n\n"
+            "    override fun onClientPreeditUpdate(data: FormattedText) {\n"
+            "        val s = data.toString()\n"
+            "        if (s.isNotEmpty()) {\n"
+            "            latestRawPreedit = s\n"
+            "            pushTapContextToTextKeyboard()\n"
+            "        }\n"
+            "    }\n\n"
+            "    override fun onStatusAreaUpdate(actions: Array<Action>) {\n"
+            "        var asciiChecked: Boolean? = null\n"
+            "        for (a in actions) {\n"
+            "            val nm = a.name.lowercase()\n"
+            "            if (nm.contains(\"ascii\") || nm.contains(\"latin\")) {\n"
+            "                asciiChecked = a.isChecked || a.shortText == \"A\" || a.shortText == \"西\" || a.shortText.equals(\"En\", true)\n"
+            "                break\n"
+            "            }\n"
+            "        }\n"
+            "        latestAsciiStatusChecked = asciiChecked\n"
+            "        recomputeAsciiMode()\n"
+            "        pushTapContextToTextKeyboard()\n"
+            "    }\n\n"
+            "    override fun onCandidateUpdate(data: FcitxEvent.CandidateListEvent.Data) {\n"
+            "        latestRimeHasValidWordCand = data.candidates.isNotEmpty() && data.candidates[0].text.any { it.code >= 0x4E00 }\n"
+            "        if (latestRawPreedit.isNotEmpty()) {\n"
+            "            pushTapContextToTextKeyboard()\n"
+            "        }\n"
+            "    }\n\n"
+            "    override fun onPreeditEmptyStateUpdate(empty: Boolean) {\n"
+            "        if (empty) {\n"
+            "            latestRawPreedit = \"\"\n"
+            "            val tk = keyboards[TextKeyboard.Name] as? TextKeyboard\n"
+            "            ContextCompat.getMainExecutor(service).execute {\n"
+            "                tk?.onFcitxPreeditBecameEmpty()\n"
+            "            }\n"
+            "        }\n"
+            "    }\n",
+        )
+    )
+    print(
+        patch_once(
+            kb_win,
+            "latestImeEntry = ime",
+            "    override fun onImeUpdate(ime: InputMethodEntry) {\n"
+            "        currentKeyboard?.onInputMethodUpdate(ime)\n"
+            "    }\n",
+            "    override fun onImeUpdate(ime: InputMethodEntry) {\n"
+            "        latestImeEntry = ime\n"
+            "        recomputeAsciiMode()\n"
+            "        currentKeyboard?.onInputMethodUpdate(ime)\n"
+            "        pushTapContextToTextKeyboard()\n"
             "    }\n",
         )
     )
@@ -1231,7 +1619,9 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             "        barStateMachine.push(PreeditUpdated, PreeditEmpty to empty)\n"
             "    }\n",
             "    override fun onPreeditEmptyStateUpdate(empty: Boolean) {\n"
-            "        if (empty) commonKeyActionListener.swipeCoordinator.onPreeditBecameEmpty()\n"
+            "        if (empty && commonKeyActionListener.swipeCoordinator.onPreeditBecameEmpty()) {\n"
+            "            commonKeyActionListener.telemetryRecorder.onSessionEnded(\"preedit_empty\")\n"
+            "        }\n"
             "        barStateMachine.push(PreeditUpdated, PreeditEmpty to empty)\n"
             "    }\n",
         )
@@ -1246,7 +1636,8 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             "import org.fcitx.fcitx5.android.core.FcitxAPI\n",
             "import org.fcitx.fcitx5.android.core.FcitxAPI\n"
             "import org.fcitx.fcitx5.android.core.FcitxKeyMapping\n"
-            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeCoordinator\n",
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeCoordinator\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranTelemetryRecorder\n",
         )
     )
     print(
@@ -1254,6 +1645,7 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             ckal,
             "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranSwipeAction",
             "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoveSelectionAction\n",
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranBrokenCodeAutoFixAction\n"
             "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranSwipeAction\n"
             "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranSwipeSelectAltAction\n"
             "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoveSelectionAction\n",
@@ -1265,7 +1657,13 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             "val swipeCoordinator = MoranSwipeCoordinator()",
             "    private var backspaceSwipeState = Stopped\n",
             "    private var backspaceSwipeState = Stopped\n\n"
-            "    val swipeCoordinator = MoranSwipeCoordinator()\n",
+            "    val swipeCoordinator = MoranSwipeCoordinator()\n"
+            "    var onTapBackspaceHook: (() -> Unit)? = null\n"
+            "    val telemetryRecorder by lazy {\n"
+            "        MoranTelemetryRecorder.getInstance(context).also {\n"
+            "            it.setEnabled(AppPrefs.getInstance().keyboard.moranTelemetryEnabled.getValue())\n"
+            "        }\n"
+            "    }\n",
         )
     )
     print(
@@ -1288,38 +1686,60 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             "                        select(0)\n"
             "                    }\n"
             "                    val code = swipeCoordinator.onSwipeDecoded(action.candidates) ?: return@postFcitxJob\n"
+            "                    telemetryRecorder.onSwipeSubmitted(action.trace, action.candidates)\n"
             "                    for (ch in code) {\n"
             "                        sendKey(ch)\n"
             "                    }\n"
             "                }\n"
             "                is MoranSwipeSelectAltAction -> service.postFcitxJob {\n"
             "                    val newCode = swipeCoordinator.selectAlternative(action.candidateIndex) ?: return@postFcitxJob\n"
+            "                    telemetryRecorder.onAltChipSelected(newCode, action.candidateIndex)\n"
             "                    reset()\n"
             "                    for (ch in newCode) {\n"
+            "                        sendKey(ch)\n"
+            "                    }\n"
+            "                }\n"
+            "                is MoranBrokenCodeAutoFixAction -> service.postFcitxJob {\n"
+            "                    swipeCoordinator.showBrokenCodeAlternative(\n"
+            "                        activeCode = action.fixedCode,\n"
+            "                        activePreview = action.fixedPreview,\n"
+            "                        altCode = action.rawCode,\n"
+            "                        altPreview = action.rawCode\n"
+            "                    )\n"
+            "                    reset()\n"
+            "                    for (ch in action.fixedCode) {\n"
             "                        sendKey(ch)\n"
             "                    }\n"
             "                }\n"
             "                is FcitxKeyAction -> service.postFcitxJob {\n"
             "                    if (action.act.length == 1 && action.act[0].isLetter()) {\n"
             "                        swipeCoordinator.onManualLetterTap()\n"
+            "                        telemetryRecorder.onManualLetterKey(action.act[0])\n"
             "                    } else {\n"
             "                        swipeCoordinator.clear()\n"
+            "                        telemetryRecorder.onSessionEnded(\"key\")\n"
             "                    }\n"
             "                    sendKey(action.act, action.states.states, action.code)\n"
             "                }\n"
             "                is SymAction -> service.postFcitxJob {\n"
             "                    if (action.sym.sym == FcitxKeyMapping.FcitxKey_BackSpace) {\n"
             "                        if (swipeCoordinator.consumeBackspaceWholeUndo(!isEmpty())) {\n"
+            "                            telemetryRecorder.onSwipeWholeUndone()\n"
             "                            reset()\n"
             "                            return@postFcitxJob\n"
+            "                        } else {\n"
+            "                            onTapBackspaceHook?.invoke()\n"
+            "                            telemetryRecorder.onRetypeBackspace()\n"
             "                        }\n"
             "                    } else {\n"
             "                        swipeCoordinator.clear()\n"
+            "                        telemetryRecorder.onSessionEnded(\"sym\")\n"
             "                    }\n"
             "                    sendKey(action.sym, action.states)\n"
             "                }\n"
             "                is CommitAction -> service.postFcitxJob {\n"
             "                    swipeCoordinator.clear()\n"
+            "                    telemetryRecorder.onSessionEnded(\"commit\")\n"
             "                    commitAndReset()\n"
             "                    service.lifecycleScope.launch { service.commitText(action.text) }\n"
             "                }\n",

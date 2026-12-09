@@ -33,6 +33,7 @@ class MoranOnnxEngine(private val appContext: Context) {
         private const val ASSET_DIR = "moran-swipe"
         private const val MODEL_FILENAME = "model.onnx"
         private const val TRIE_FILENAME = "moran_trie.bin"
+        private const val BIAS_PREFS_NAME = "moran_tap_online_bias"
 
         @Volatile
         private var instance: MoranOnnxEngine? = null
@@ -49,6 +50,7 @@ class MoranOnnxEngine(private val appContext: Context) {
     }
 
     private val loading = AtomicBoolean(false)
+    val tapBiasTracker = MoranOnlineBiasTracker()
 
     @Volatile
     private var ortEnv: OrtEnvironment? = null
@@ -60,13 +62,61 @@ class MoranOnnxEngine(private val appContext: Context) {
     private var trie: MoranBinaryTrie? = null
 
     @Volatile
+    var tapCorrector: MoranTapCorrector? = null
+        private set
+
+    @Volatile
     private var loadedModelMtime: Long = -1L
 
     @Volatile
     private var loadedTrieMtime: Long = -1L
 
+    init {
+        loadSavedTapBiases()
+    }
+
     val isReady: Boolean
         get() = session != null && trie != null
+
+    private fun loadSavedTapBiases() {
+        runCatching {
+            val sp = appContext.getSharedPreferences(BIAS_PREFS_NAME, Context.MODE_PRIVATE)
+            for (b in TapBiasBucket.entries) {
+                val p = b.name.lowercase()
+                val bx = sp.getFloat("${p}_bx", 0f).toDouble()
+                val by = sp.getFloat("${p}_by", 0f).toDouble()
+                val cnt = sp.getInt("${p}_cnt", 0)
+                tapBiasTracker.loadBucket(b, bx, by, cnt)
+            }
+        }
+    }
+
+    fun observeCleanTapBias(bucket: TapBiasBucket, dxKw: Double, dyKh: Double) {
+        val updated = tapBiasTracker.observeCleanTap(bucket, dxKw, dyKh)
+        // 每累计 5 次正常敲击异步落盘一次，零 UI 阻塞
+        if (updated.sampleCount % 5 == 0) {
+            val p = bucket.name.lowercase()
+            worker.execute {
+                runCatching {
+                    appContext.getSharedPreferences(BIAS_PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putFloat("${p}_bx", updated.biasXKw.toFloat())
+                        .putFloat("${p}_by", updated.biasYKh.toFloat())
+                        .putInt("${p}_cnt", updated.sampleCount)
+                        .apply()
+                }
+            }
+        }
+    }
+
+    fun resetAdaptiveTapBias() {
+        tapBiasTracker.resetAll()
+        worker.execute {
+            runCatching {
+                appContext.getSharedPreferences(BIAS_PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+            }
+        }
+    }
 
     private fun externalSwipeDir(): File? {
         return appContext.getExternalFilesDir(null)?.let { File(it, ASSET_DIR) }
@@ -152,6 +202,7 @@ class MoranOnnxEngine(private val appContext: Context) {
                 appContext.resources.openRawResource(R.raw.moran_swipe_trie).use { MoranBinaryTrie.load(it) }
             }
             trie = loaded
+            tapCorrector = MoranTapCorrector(MoranTapPriorProvider(loaded), tapBiasTracker)
             loadedTrieMtime = trieMtime
         }
 
@@ -195,6 +246,7 @@ class MoranOnnxEngine(private val appContext: Context) {
 
         val tStart = SystemClock.elapsedRealtimeNanos()
         val feat = MoranSwipeFeatures.extract(xs, ys, tsMs, keyCenters)
+        val straightness = feat[13].toDouble()
 
         val tInf0 = SystemClock.elapsedRealtimeNanos()
         val shape = longArrayOf(1L, MoranSwipeFeatures.SEQ_LEN.toLong(), MoranSwipeFeatures.FEATURE_DIM.toLong())
@@ -217,7 +269,8 @@ class MoranOnnxEngine(private val appContext: Context) {
             endY = ys.last(),
             keyCenters = keyCenters,
             beamWidth = 64,
-            topK = topK
+            topK = topK,
+            straightness = straightness
         )
         val tEnd = SystemClock.elapsedRealtimeNanos()
 

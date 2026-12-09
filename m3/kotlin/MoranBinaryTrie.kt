@@ -148,6 +148,32 @@ class MoranBinaryTrie private constructor(
         return -1
     }
 
+    fun hasCode(nodeId: Int): Boolean = ((entryFlags[nodeId].toInt() and 0xFF) and ENTRY_HAS_CODE) != 0
+
+    fun nodeTopLogW(nodeId: Int): Float = topLogW[nodeId]
+
+    fun nodeMaxLogW(nodeId: Int): Float = maxLogW[nodeId]
+
+    fun forEachChildEdge(nodeId: Int, action: (charIdx: Int, childNodeId: Int) -> Unit) {
+        val start = edgeStart[nodeId]
+        val count = edgeCount[nodeId].toInt() and 0xFF
+        for (i in 0 until count) {
+            val packed = edges[start + i]
+            action(packed ushr 24, packed and 0xFFFFFF)
+        }
+    }
+
+    fun forEachTwoCharFlySyllable(action: (c1: Int, c2: Int) -> Unit) {
+        forEachChildEdge(0) { c1, n1 ->
+            forEachChildEdge(n1) { c2, n2 ->
+                val ef = entryFlags[n2].toInt() and 0xFF
+                if ((ef and ENTRY_HAS_CODE) != 0 && (ef and FLAG_FLY) != 0) {
+                    action(c1, c2)
+                }
+            }
+        }
+    }
+
     fun lookupPreview(code: String): String? {
         var nid = 0
         for (ch in code) {
@@ -185,9 +211,10 @@ class MoranBinaryTrie private constructor(
         freqWeight: Double = 0.85,
         fixedBonus: Double = 0.05,
         charAuxPenalty: Double = 0.35,
-        short4Penalty: Double = 0.55,
+        short4Penalty: Double = 0.35,
         endpointWeight: Double = 0.35,
-        topKCharsPerStep: Int = 10
+        topKCharsPerStep: Int = 10,
+        straightness: Double = Double.NaN
     ): List<MoranSwipeCandidate> {
         val blankIdx = vocabSize - 1
         var beams = HashMap<Int, BeamState>(beamWidth * 2)
@@ -359,6 +386,97 @@ class MoranBinaryTrie private constructor(
             pool
         }
 
-        return reranked.take(topK)
+        val topList = reranked.take(topK).toMutableList()
+        // M4-B: 同排极直共线轨迹紫边补位（如 q->i 匀速直拉时保留高频 4 码词 qtui 到备选胶囊，绝不抢占 Top-1）
+        if (
+            topList.size >= 2 &&
+            !straightness.isNaN() && straightness > 0.96 &&
+            !startX.isNaN() && !startY.isNaN() && !endX.isNaN() && !endY.isNaN() &&
+            keyCenters != null && keyCenters.size >= 52 &&
+            kotlin.math.abs(endY - startY) < 0.14 &&
+            kotlin.math.abs(endX - startX) > 0.28
+        ) {
+            appendCollinear4Alt(topList, startX, startY, endX, endY, keyCenters, topK)
+        }
+        return topList
+    }
+
+    private fun appendCollinear4Alt(
+        topList: MutableList<MoranSwipeCandidate>,
+        startX: Double,
+        startY: Double,
+        endX: Double,
+        endY: Double,
+        keyCenters: DoubleArray,
+        topK: Int
+    ) {
+        val leftToRight = endX > startX
+        val minX = min(startX, endX) - 0.06
+        val maxX = max(startX, endX) + 0.06
+        val midY = (startY + endY) * 0.5
+        val existing = HashSet<String>(topList.size).apply { for (c in topList) add(c.code) }
+
+        // 找起终点对应的最接近键（经拇指畸变场补偿）
+        val wx0 = thumbWx[0]; val wx1 = thumbWx[1]; val wx2 = thumbWx[2]
+        val wy0 = thumbWy[0]; val wy1 = thumbWy[1]; val wy2 = thumbWy[2]
+        var startKey = -1; var bestS = Double.POSITIVE_INFINITY
+        var endKey = -1; var bestE = Double.POSITIVE_INFINITY
+        for (k in 0 until 26) {
+            val cx = keyCenters[k * 2]; val cy = keyCenters[k * 2 + 1]
+            val px = cx + (wx0 + wx1 * cx + wx2 * cy)
+            val py = cy + (wy0 + wy1 * cx + wy2 * cy)
+            val ds = hypot((startX - px) / 0.09, (startY - py) / 0.17)
+            val de = hypot((endX - px) / 0.09, (endY - py) / 0.17)
+            if (ds < bestS) { bestS = ds; startKey = k }
+            if (de < bestE) { bestE = de; endKey = k }
+        }
+        if (startKey < 0 || endKey < 0 || startKey == endKey || bestS > 1.35 || bestE > 1.35) return
+        val n1 = findChild(0, startKey)
+        if (n1 < 0) return
+
+        // 在 Trie 中扫描 startKey -> m1 -> m2 -> endKey 同排单调经过的最高频 4 码词
+        var bestNid = -1
+        var bestCode = ""
+        var bestLogW = 3.2f
+        val sxKey = keyCenters[startKey * 2]
+        val exKey = keyCenters[endKey * 2]
+        forEachChildEdge(n1) { m1, n2 ->
+            val x1 = keyCenters[m1 * 2]; val y1 = keyCenters[m1 * 2 + 1]
+            if (kotlin.math.abs(y1 - midY) > 0.20 || x1 < minX || x1 > maxX) return@forEachChildEdge
+            if (if (leftToRight) x1 < sxKey - 0.02 else x1 > sxKey + 0.02) return@forEachChildEdge
+            forEachChildEdge(n2) { m2, n3 ->
+                val x2 = keyCenters[m2 * 2]; val y2 = keyCenters[m2 * 2 + 1]
+                if (kotlin.math.abs(y2 - midY) > 0.20 || x2 < minX || x2 > maxX) return@forEachChildEdge
+                if (if (leftToRight) (x2 < x1 - 0.02 || x2 > exKey + 0.02) else (x2 > x1 + 0.02 || x2 < exKey - 0.02)) {
+                    return@forEachChildEdge
+                }
+                val n4 = findChild(n3, endKey)
+                if (n4 >= 0 && hasCode(n4) && topLogW[n4] > bestLogW) {
+                    val code = charArrayOf(
+                        ('a' + startKey), ('a' + m1), ('a' + m2), ('a' + endKey)
+                    ).concatToString()
+                    if (code !in existing) {
+                        bestLogW = topLogW[n4]
+                        bestNid = n4
+                        bestCode = code
+                    }
+                }
+            }
+        }
+        if (bestNid < 0) return
+
+        val altCand = MoranSwipeCandidate(
+            code = bestCode,
+            preview = decodePreview(bestNid, bestCode),
+            score = topList.last().score - 0.01,
+            ctcScore = topList.last().ctcScore,
+            flags = (entryFlags[bestNid].toInt() and 0x7F)
+        )
+        // 插入到第 3 位（Top-3 紫边胶囊可见，绝不取代 Top-1）
+        val insertAt = min(2, topList.size)
+        topList.add(insertAt, altCand)
+        if (topList.size > topK) {
+            topList.removeAt(topList.size - 1)
+        }
     }
 }

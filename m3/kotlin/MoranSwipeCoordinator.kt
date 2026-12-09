@@ -40,12 +40,13 @@ class MoranSwipeCoordinator {
         suppressEmptyUntilNs = System.nanoTime() + windowMs * 1_000_000L
     }
 
-    /** 来自 KawaiiBar 的异步 PreeditEmpty 通知：忽略切换期回波，真实清空时才清理状态。 */
-    fun onPreeditBecameEmpty() {
+    /** 来自 KawaiiBar 的异步 PreeditEmpty 通知：忽略切换期回波，真实清空时才清理状态并返回 true。 */
+    fun onPreeditBecameEmpty(): Boolean {
         if (System.nanoTime() < suppressEmptyUntilNs) {
-            return
+            return false
         }
         clear()
+        return true
     }
 
     /** 记录新一次滑行解码结果并返回应当送入 Rime 的 Top-1 编码。 */
@@ -85,11 +86,35 @@ class MoranSwipeCoordinator {
     }
 
     /**
+     * 展示智能断码纠错备选胶囊：
+     * - ChipOnly：当前码保持原样，右侧胶囊给出纠偏建议供一键替换；
+     * - AutoCorrect：已自动换成纠偏码，右侧胶囊挂出原码支持一键 reset() 退回。
+     */
+    fun showBrokenCodeAlternative(
+        activeCode: String,
+        activePreview: String,
+        altCode: String,
+        altPreview: String
+    ) {
+        candidates = listOf(
+            MoranSwipeCandidate(activeCode, activePreview, 0.0, 0.0, 0),
+            MoranSwipeCandidate(altCode, altPreview, -1.0, -1.0, 0)
+        )
+        activeIndex = 0
+        // 标记为手动编辑态，退格保持逐字删除，不误触发滑行整词撤销
+        dirtyByManualTap = true
+        markProgrammaticTransition()
+        emitAlternatives()
+    }
+
+    /**
      * 用户按下退格：若当前处于刚滑完且未手动修改态且 preedit 非空，返回 true 表示执行一键整词撤销。
      */
     fun consumeBackspaceWholeUndo(isPreeditNonEmpty: Boolean): Boolean {
         if (hasActivePureSwipe() && isPreeditNonEmpty) {
             clear()
+            // 保护紧随 reset() 而来的异步 PreeditEmpty 通知，避免误冲刷采样器待补打状态
+            markProgrammaticTransition(300L)
             return true
         }
         return false

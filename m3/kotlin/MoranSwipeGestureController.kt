@@ -1,17 +1,20 @@
 /*
  * SPDX-License-Identifier: LGPL-2.1-or-later
- * MoranSwipe M3 — TextKeyboard 字母区滑行手势捕获、三行字母包围盒归一化与轨迹绘制桥接
+ * MoranSwipe M3/M4-A — TextKeyboard 字母区滑行手势捕获 + 全尺寸单点动态热区吸附 + 轨迹/热区浮层桥接
  *
  * 工程契约：
  *   1. 起点不在 26 字母键上（如空格/退格/回车/符号）立刻放行，100% 保留原生空格移光标与退格左滑选词。
- *   2. 移动距离未越过判定阈值前放行原事件，单点按键零延迟、双指滚键快打零干扰。
- *   3. 严格按 Q/A/Z 三行 26 字母 KeyView 的实时包围盒归一化 (x, y) 与 26 键心到 [0, 1]（不含第 4 行空格栏），
- *      与训练分布像素级一致，天然适配 83% 右手/左手单手模式与任意键盘高度。
+ *   2. 移动距离未越过判定阈值前保持单点态；若在安全核外命中动态热区吸附，锁定稳定 (shiftX, shiftY)
+ *      贯穿整个 DOWN -> MOVE -> UP 周期派发偏移副本（用毕立即 recycle），防漂出键帽或打乱上滑符号。
+ *   3. 滑行起滑阈值判定、滑行轨迹与采样器始终使用未经修改的原始物理坐标，与滑行/双指滚键零冲突。
+ *   4. 严格按 Q/A/Z 三行 26 字母 KeyView 的实时包围盒归一化 (x, y) 与 26 键心到 [0, 1]，
+ *      天然适配 100% 全宽、60%~97% 单手窄屏、左右手及任意屏幕分辨率。
  */
 package org.fcitx.fcitx5.android.input.moran
 
 import android.content.Context
 import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
@@ -23,23 +26,62 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
+data class RecordedTapPoint(
+    val rawCh: Char,
+    val finalCh: Char,
+    val normX: Double,
+    val normY: Double,
+    val dxKw: Double,
+    val dyKh: Double,
+    val absorbed: Boolean,
+    val bucket: TapBiasBucket
+)
+
 class MoranSwipeGestureController(
     private val context: Context,
     private val keyboardRoot: ViewGroup,
-    private val onCancelNativeTouch: (MotionEvent) -> Unit,
-    private val onSwipeDecoded: (List<MoranSwipeCandidate>) -> Unit
+    private val onDispatchNativeTouch: (MotionEvent) -> Boolean,
+    private val onSwipeDecoded: (List<MoranSwipeCandidate>, MoranSwipeTrace?) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val engine by lazy { MoranOnnxEngine.getInstance(context) }
+    val engine: MoranOnnxEngine by lazy { MoranOnnxEngine.getInstance(context) }
 
     var enabled: Boolean = true
+    var captureTrace: Boolean = false
+    var tapHeatmapStrength: TapHeatmapStrength = TapHeatmapStrength.Standard
+    var tapAdaptiveBiasEnabled: Boolean = true
+    var tapDebugOverlayEnabled: Boolean = false
+    var brokenCodeMode: BrokenCodeCorrectionMode = BrokenCodeCorrectionMode.ChipOnly
+
+    // 由 Fcitx5 真实状态广播实时更新的输入上下文
+    @Volatile
+    var isPasswordSuspended: Boolean = false
+    @Volatile
+    var isAsciiMode: Boolean = false
+    @Volatile
+    var currentRawPreedit: String = ""
+    @Volatile
+    var isAuxGuardedAfterSwipe: Boolean = false
+
+    var layoutContextProvider: ((alphaW: Float, alphaH: Float) -> MoranKeyboardContext)? = null
+    var oneHandedBucketProvider: (() -> TapBiasBucket)? = null
+    var onLetterTapSample: ((MoranTapSample) -> Unit)? = null
+    var onLetterTapCommitted: ((RecordedTapPoint) -> Unit)? = null
     var overlayView: MoranSwipeOverlayView? = null
+    var debugOverlayView: MoranTapDebugOverlayView? = null
 
     private var tracking = false
     private var swiping = false
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var startX = 0f
     private var startY = 0f
+
+    // 全生命周期单点热区吸附状态（保证 DOWN -> MOVE -> UP 坐标一致且零泄漏）
+    private var tapShiftActive = false
+    private var tapShiftX = 0f
+    private var tapShiftY = 0f
+    private var tapRawKeyIdx = -1
+    private var tapTargetKeyIdx = -1
 
     private val rawX = ArrayList<Float>(128)
     private val rawY = ArrayList<Float>(128)
@@ -48,18 +90,58 @@ class MoranSwipeGestureController(
     // 26 字母 KeyView 实时索引（a..z -> View），布局变更时动态刷新坐标
     private val letterViews = arrayOfNulls<View>(26)
     private val letterRects = Array(26) { Rect() }
+    private val letterRectFs = Array(26) { RectF() }
     private var alphaLeft = 0f
     private var alphaTop = 0f
     private var alphaWidth = 1f
     private var alphaHeight = 1f
     private var avgKeyWidth = 0f
+    private var avgKeyHeight = 0f
     private val normalizedKeyCenters = DoubleArray(52)
+    private val pixelKeyCenters = FloatArray(52)
+    private val debugWeights = FloatArray(26)
     private var geometryReady = false
 
     fun warmup() {
-        if (enabled) {
+        if (enabled || tapHeatmapStrength != TapHeatmapStrength.Off || brokenCodeMode != BrokenCodeCorrectionMode.Off) {
             engine.warmupAsync()
         }
+    }
+
+    fun currentKeyWidthNorm(): Double = if (alphaWidth > 1f) (avgKeyWidth / alphaWidth).toDouble() else 0.10
+    fun currentKeyHeightNorm(): Double = if (alphaHeight > 1f) (avgKeyHeight / alphaHeight).toDouble() else (1.0 / 3.0)
+    fun currentKeyWidthPx(): Double = avgKeyWidth.toDouble().coerceAtLeast(18.0)
+    fun currentKeyHeightPx(): Double = avgKeyHeight.toDouble().coerceAtLeast(28.0)
+    fun copyNormalizedKeyCenters(): DoubleArray = normalizedKeyCenters.copyOf()
+    fun hasGeometryReady(): Boolean = geometryReady
+
+    /** 当真实 preedit / 布局 / 设置变化时刷新调试热区浮层。 */
+    fun refreshDebugHeatmap() {
+        val dbg = debugOverlayView ?: return
+        val activeDbg = tapDebugOverlayEnabled && !isPasswordSuspended
+        dbg.setDebugEnabled(activeDbg)
+        if (!activeDbg) return
+        if (!geometryReady && !refreshLetterGeometry()) return
+        val corrector = engine.tapCorrector ?: return
+        val (ctxActive, prefix) = MoranInputContextGuard.extractMoranPrefix(
+            currentRawPreedit, isAsciiMode, isPasswordSuspended
+        )
+        val bucket = oneHandedBucketProvider?.invoke() ?: TapBiasBucket.Full
+        val bias = if (tapAdaptiveBiasEnabled) engine.tapBiasTracker.get(bucket) else TapBiasVector()
+        if (ctxActive && tapHeatmapStrength != TapHeatmapStrength.Off) {
+            corrector.computeDebugHeatWeights(prefix, isAuxGuardedAfterSwipe, debugWeights)
+        } else {
+            debugWeights.fill(0f)
+        }
+        val modeTag = if (!ctxActive) "SILENT" else "${tapHeatmapStrength.name}/${bucket.name}"
+        val badge = String.format(
+            "%s p='%s' b=(%+.2f,%+.2f)",
+            modeTag,
+            prefix.takeLast(6),
+            bias.biasXKw,
+            bias.biasYKh
+        )
+        dbg.updateHeatState(letterRectFs, debugWeights, badge)
     }
 
     /** 扫描 TextKeyboard 中的 26 个字母键并计算三行字母区真实包围盒与归一化键心。 */
@@ -78,6 +160,7 @@ class MoranSwipeGestureController(
         var maxR = Int.MIN_VALUE
         var maxB = Int.MIN_VALUE
         var sumW = 0f
+        var sumH = 0f
         var valid = 0
         val tmpRect = Rect()
 
@@ -91,11 +174,13 @@ class MoranSwipeGestureController(
                 continue
             }
             letterRects[i].set(tmpRect)
+            letterRectFs[i].set(tmpRect)
             if (tmpRect.left < minL) minL = tmpRect.left
             if (tmpRect.top < minT) minT = tmpRect.top
             if (tmpRect.right > maxR) maxR = tmpRect.right
             if (tmpRect.bottom > maxB) maxB = tmpRect.bottom
             sumW += tmpRect.width()
+            sumH += tmpRect.height()
             valid++
         }
 
@@ -109,6 +194,7 @@ class MoranSwipeGestureController(
         alphaWidth = (maxR - minL).toFloat()
         alphaHeight = (maxB - minT).toFloat()
         avgKeyWidth = sumW / 26f
+        avgKeyHeight = sumH / 26f
 
         for (i in 0 until 26) {
             val r = letterRects[i]
@@ -116,6 +202,8 @@ class MoranSwipeGestureController(
             val cy = (r.top + r.bottom) * 0.5
             normalizedKeyCenters[i * 2] = (cx - alphaLeft) / alphaWidth
             normalizedKeyCenters[i * 2 + 1] = (cy - alphaTop) / alphaHeight
+            pixelKeyCenters[i * 2] = cx.toFloat()
+            pixelKeyCenters[i * 2 + 1] = cy.toFloat()
         }
         geometryReady = true
         return true
@@ -138,21 +226,51 @@ class MoranSwipeGestureController(
         }
     }
 
-    private fun isPointInLetterKey(x: Float, y: Float): Boolean {
+    private fun findLetterKeyIndex(x: Float, y: Float): Int {
         val xi = x.toInt()
         val yi = y.toInt()
         for (i in 0 until 26) {
-            if (letterRects[i].contains(xi, yi)) return true
+            if (letterRects[i].contains(xi, yi)) return i
         }
-        return false
+        return -1
+    }
+
+    private fun dispatchShiftedNative(ev: MotionEvent, sx: Float, sy: Float): Boolean {
+        val copy = MotionEvent.obtain(ev)
+        copy.offsetLocation(sx, sy)
+        return try {
+            onDispatchNativeTouch(copy)
+        } finally {
+            copy.recycle()
+        }
+    }
+
+    private fun buildLayoutContext(): MoranKeyboardContext {
+        val custom = layoutContextProvider?.invoke(alphaWidth, alphaHeight)
+        if (custom != null) return custom
+        val dm = context.resources.displayMetrics
+        return MoranKeyboardContext(
+            screenW = dm.widthPixels,
+            screenH = dm.heightPixels,
+            density = dm.density,
+            alphaW = alphaWidth,
+            alphaH = alphaHeight,
+            oneHandedMode = "Unknown",
+            widthPercent = 100,
+            heightPercent = 0,
+            horizontalBias = 50,
+            bottomPaddingDp = 0
+        )
     }
 
     /**
      * 在 TextKeyboard.dispatchTouchEvent 入口调用。
-     * 返回 true 表示当前事件已被滑行控制器消费，无需再派发给子 KeyView。
+     * 返回 true 表示当前事件已被控制器消费（含已通过偏移副本派发给子 KeyView），无需再调用 super.dispatchTouchEvent(ev)。
      */
     fun onDispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (!enabled) {
+        val needTrack = enabled || captureTrace || tapHeatmapStrength != TapHeatmapStrength.Off ||
+            brokenCodeMode != BrokenCodeCorrectionMode.Off || tapDebugOverlayEnabled
+        if (!needTrack) {
             resetTracking()
             return false
         }
@@ -163,25 +281,79 @@ class MoranSwipeGestureController(
                 if (ev.pointerCount == 1 && refreshLetterGeometry()) {
                     val x = ev.x
                     val y = ev.y
-                    if (isPointInLetterKey(x, y)) {
+                    val hitIdx = findLetterKeyIndex(x, y)
+                    if (hitIdx >= 0) {
                         tracking = true
                         swiping = false
                         activePointerId = ev.getPointerId(0)
                         startX = x
                         startY = y
+                        tapRawKeyIdx = hitIdx
+                        tapTargetKeyIdx = hitIdx
                         rawX.add(x)
                         rawY.add(y)
                         rawT.add(ev.eventTime.toDouble())
                         engine.warmupAsync()
+
+                        // M4-A: 全尺寸单点动态热区吸附评估（微秒级，安全核内 100% 放行）
+                        val (ctxActive, prefix) = MoranInputContextGuard.extractMoranPrefix(
+                            currentRawPreedit, isAsciiMode, isPasswordSuspended
+                        )
+                        val corrector = engine.tapCorrector
+                        if (ctxActive && tapHeatmapStrength != TapHeatmapStrength.Off && corrector != null) {
+                            val nx = ((x - alphaLeft) / alphaWidth).toDouble()
+                            val ny = ((y - alphaTop) / alphaHeight).toDouble()
+                            val bucket = oneHandedBucketProvider?.invoke() ?: TapBiasBucket.Full
+                            val decision = corrector.evaluateTap(
+                                tapXNorm = nx,
+                                tapYNorm = ny,
+                                rawKeyIdx = hitIdx,
+                                prefix = prefix,
+                                keyCentersNorm = normalizedKeyCenters,
+                                keyCentersPx = pixelKeyCenters,
+                                keyWidthNorm = currentKeyWidthNorm(),
+                                keyHeightNorm = currentKeyHeightNorm(),
+                                keyWidthPx = currentKeyWidthPx(),
+                                keyHeightPx = currentKeyHeightPx(),
+                                density = context.resources.displayMetrics.density.toDouble(),
+                                strength = tapHeatmapStrength,
+                                bucket = bucket,
+                                useAdaptiveBias = tapAdaptiveBiasEnabled,
+                                auxGuarded = isAuxGuardedAfterSwipe
+                            )
+                            if (decision.absorbed) {
+                                tapShiftActive = true
+                                tapShiftX = decision.shiftPxX
+                                tapShiftY = decision.shiftPxY
+                                tapTargetKeyIdx = decision.correctedKeyIdx
+                                dispatchShiftedNative(ev, tapShiftX, tapShiftY)
+                                return true
+                            }
+                        }
                     }
                 }
                 return false
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
-                // 双指同时落屏（高速双手打字）：若尚未进入滑行态则立刻放弃追踪，让双指滚键零延迟通过
+                // 双指同时落屏（高速双手滚键）：尚未进入滑行态时立刻放弃追踪与吸附，让双指滚键零延迟通过
                 if (tracking && !swiping) {
+                    val wasShift = tapShiftActive
+                    val sx = tapShiftX
+                    val sy = tapShiftY
                     resetTracking()
+                    if (wasShift) {
+                        // 结束之前那一指偏移后的状态并把当前双指事件正常交回原生
+                        val cancelPrev = MotionEvent.obtain(ev).apply {
+                            action = MotionEvent.ACTION_CANCEL
+                            offsetLocation(sx, sy)
+                        }
+                        try {
+                            onDispatchNativeTouch(cancelPrev)
+                        } finally {
+                            cancelPrev.recycle()
+                        }
+                    }
                     return false
                 }
                 return swiping
@@ -192,7 +364,7 @@ class MoranSwipeGestureController(
                 val pIdx = ev.findPointerIndex(activePointerId)
                 if (pIdx < 0) return swiping
 
-                // 收集全部历史高刷触控点，避免高速划词丢拐点
+                // 始终收集未经修改的原始高刷物理坐标，保证滑行起滑与轨迹精度零污染
                 val hist = ev.historySize
                 for (h in 0 until hist) {
                     appendRawPoint(
@@ -206,26 +378,33 @@ class MoranSwipeGestureController(
                 appendRawPoint(curX, curY, ev.eventTime.toDouble())
 
                 if (!swiping) {
-                    val dist = hypot((curX - startX).toDouble(), (curY - startY).toDouble()).toFloat()
-                    val density = context.resources.displayMetrics.density
-                    val threshold = max(avgKeyWidth * 0.58f, 18f * density)
-                    if (dist >= threshold) {
-                        swiping = true
-                        // 向原生键盘发送 ACTION_CANCEL 彻底取消按键单点与长按预览气泡
-                        val cancelEv = MotionEvent.obtain(ev).apply {
-                            action = MotionEvent.ACTION_CANCEL
-                        }
-                        try {
-                            onCancelNativeTouch(cancelEv)
-                        } finally {
-                            cancelEv.recycle()
-                        }
-                        overlayView?.let { ov ->
-                            ov.startTrail(rawX[0], rawY[0])
-                            for (i in 1 until rawX.size) {
-                                ov.appendPoint(rawX[i], rawY[i])
+                    if (enabled && !isPasswordSuspended) {
+                        val dist = hypot((curX - startX).toDouble(), (curY - startY).toDouble()).toFloat()
+                        val density = context.resources.displayMetrics.density
+                        val threshold = max(avgKeyWidth * 0.58f, 18f * density)
+                        if (dist >= threshold) {
+                            swiping = true
+                            val cancelEv = MotionEvent.obtain(ev).apply {
+                                action = MotionEvent.ACTION_CANCEL
+                                if (tapShiftActive) offsetLocation(tapShiftX, tapShiftY)
                             }
+                            tapShiftActive = false
+                            try {
+                                onDispatchNativeTouch(cancelEv)
+                            } finally {
+                                cancelEv.recycle()
+                            }
+                            overlayView?.let { ov ->
+                                ov.startTrail(rawX[0], rawY[0])
+                                for (i in 1 until rawX.size) {
+                                    ov.appendPoint(rawX[i], rawY[i])
+                                }
+                            }
+                            return true
                         }
+                    }
+                    if (tapShiftActive) {
+                        dispatchShiftedNative(ev, tapShiftX, tapShiftY)
                         return true
                     }
                     return false
@@ -252,15 +431,90 @@ class MoranSwipeGestureController(
                     resetTracking()
                     return true
                 } else {
+                    val wasShift = tapShiftActive
+                    val sx = tapShiftX
+                    val sy = tapShiftY
+                    val rawIdxSnap = tapRawKeyIdx
+                    val tgtIdxSnap = tapTargetKeyIdx
+
+                    val endX = ev.getX(actIdx)
+                    val endY = ev.getY(actIdx)
+                    val consumedByShift = if (wasShift) {
+                        dispatchShiftedNative(ev, sx, sy)
+                        true
+                    } else {
+                        false
+                    }
+
+                    // 记录单点样本、推送调试浮层并回传原始落点供断码纠错与 Online EMA 学习
+                    if (geometryReady && alphaWidth > 1f && alphaHeight > 1f) {
+                        val physicalIdx = findLetterKeyIndex(endX, endY).takeIf { it >= 0 }
+                            ?: rawIdxSnap.takeIf { it >= 0 }
+                            ?: findLetterKeyIndex(startX, startY)
+                        if (physicalIdx in 0..25) {
+                            val finalIdx = if (wasShift && tgtIdxSnap in 0..25) tgtIdxSnap else physicalIdx
+                            val rawCh = ('a'.code + physicalIdx).toChar()
+                            val finalCh = ('a'.code + finalIdx).toChar()
+                            val nx = ((endX - alphaLeft) / alphaWidth).toDouble()
+                            val ny = ((endY - alphaTop) / alphaHeight).toDouble()
+                            val cx = normalizedKeyCenters[finalIdx * 2]
+                            val cy = normalizedKeyCenters[finalIdx * 2 + 1]
+                            val dx = nx - cx
+                            val dy = ny - cy
+                            val bucket = oneHandedBucketProvider?.invoke() ?: TapBiasBucket.Full
+
+                            if (tapDebugOverlayEnabled && !isPasswordSuspended) {
+                                val tgtPxX = if (wasShift) endX + sx else endX
+                                val tgtPxY = if (wasShift) endY + sy else endY
+                                val label = if (wasShift && rawCh != finalCh) "$rawCh->$finalCh" else "$finalCh"
+                                debugOverlayView?.recordTapEvent(endX, endY, tgtPxX, tgtPxY, wasShift && rawCh != finalCh, label)
+                            }
+
+                            onLetterTapCommitted?.invoke(
+                                RecordedTapPoint(
+                                    rawCh = rawCh,
+                                    finalCh = finalCh,
+                                    normX = nx,
+                                    normY = ny,
+                                    dxKw = dx / max(currentKeyWidthNorm(), 1e-4),
+                                    dyKh = dy / max(currentKeyHeightNorm(), 1e-4),
+                                    absorbed = wasShift && rawCh != finalCh,
+                                    bucket = bucket
+                                )
+                            )
+
+                            if (captureTrace && !isPasswordSuspended) {
+                                onLetterTapSample?.invoke(
+                                    MoranTapSample(
+                                        ch = finalCh,
+                                        x = nx,
+                                        y = ny,
+                                        dx = dx,
+                                        dy = dy,
+                                        layout = buildLayoutContext(),
+                                        rawCh = rawCh,
+                                        absorbed = wasShift && rawCh != finalCh
+                                    )
+                                )
+                            }
+                        }
+                    }
                     resetTracking()
-                    return false
+                    return consumedByShift
                 }
             }
 
             MotionEvent.ACTION_CANCEL -> {
                 val wasSwiping = swiping
+                val wasShift = tapShiftActive
+                val sx = tapShiftX
+                val sy = tapShiftY
                 overlayView?.clearTrail()
                 resetTracking()
+                if (!wasSwiping && wasShift) {
+                    dispatchShiftedNative(ev, sx, sy)
+                    return true
+                }
                 return wasSwiping
             }
         }
@@ -272,7 +526,7 @@ class MoranSwipeGestureController(
         if (n > 0) {
             val dx = x - rawX[n - 1]
             val dy = y - rawY[n - 1]
-            if (dx * dx + dy * dy < 1.5f && tMs - rawT[n - 1] < 8.0) return
+            if (dx * dx + dy * dy < 0.25f && tMs <= rawT[n - 1]) return
         }
         rawX.add(x)
         rawY.add(y)
@@ -280,30 +534,49 @@ class MoranSwipeGestureController(
     }
 
     private fun submitDecode() {
-        val n = rawX.size
-        if (n < 2 || !geometryReady || alphaWidth <= 1f || alphaHeight <= 1f) return
-        val xs = DoubleArray(n) { i ->
-            min(1.35, max(-0.35, ((rawX[i] - alphaLeft) / alphaWidth).toDouble()))
-        }
-        val ys = DoubleArray(n) { i ->
-            min(1.45, max(-0.35, ((rawY[i] - alphaTop) / alphaHeight).toDouble()))
-        }
-        val ts = DoubleArray(n) { i -> rawT[i] }
-        val centersCopy = normalizedKeyCenters.copyOf()
+        if (!geometryReady || rawX.size < 2 || alphaWidth <= 1f || alphaHeight <= 1f) return
 
-        engine.decodeAsync(xs, ys, ts, centersCopy, topK = 5) { result ->
-            if (result.candidates.isNotEmpty()) {
+        val n = rawX.size
+        val xs = DoubleArray(n)
+        val ys = DoubleArray(n)
+        val ts = DoubleArray(n)
+        val t0 = rawT[0]
+        for (i in 0 until n) {
+            xs[i] = ((rawX[i] - alphaLeft) / alphaWidth).toDouble()
+            ys[i] = ((rawY[i] - alphaTop) / alphaHeight).toDouble()
+            ts[i] = max(0.0, rawT[i] - t0)
+        }
+        val kcSnapshot = normalizedKeyCenters.copyOf()
+        val traceSnapshot = if (captureTrace) {
+            MoranSwipeTrace(
+                xs = xs.copyOf(),
+                ys = ys.copyOf(),
+                tsMs = ts.copyOf(),
+                keyCenters = kcSnapshot.copyOf(),
+                layout = buildLayoutContext()
+            )
+        } else {
+            null
+        }
+
+        engine.decodeAsync(xs, ys, ts, kcSnapshot, topK = 5) { res ->
+            if (res.candidates.isNotEmpty()) {
                 mainHandler.post {
-                    onSwipeDecoded(result.candidates)
+                    onSwipeDecoded(res.candidates, traceSnapshot)
                 }
             }
         }
     }
 
-    fun resetTracking() {
+    private fun resetTracking() {
         tracking = false
         swiping = false
         activePointerId = MotionEvent.INVALID_POINTER_ID
+        tapShiftActive = false
+        tapShiftX = 0f
+        tapShiftY = 0f
+        tapRawKeyIdx = -1
+        tapTargetKeyIdx = -1
         rawX.clear()
         rawY.clear()
         rawT.clear()
