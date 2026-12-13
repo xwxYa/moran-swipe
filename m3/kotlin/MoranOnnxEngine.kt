@@ -222,10 +222,11 @@ class MoranOnnxEngine(private val appContext: Context) {
         tsMs: DoubleArray,
         keyCenters: DoubleArray,
         topK: Int = 5,
+        enableOpenSyllable: Boolean = true,
         onResult: (MoranDecodeResult) -> Unit
     ) {
         worker.execute {
-            val res = decodeBlocking(xs, ys, tsMs, keyCenters, topK)
+            val res = decodeBlocking(xs, ys, tsMs, keyCenters, topK, enableOpenSyllable)
             onResult(res)
         }
     }
@@ -235,7 +236,8 @@ class MoranOnnxEngine(private val appContext: Context) {
         ys: DoubleArray,
         tsMs: DoubleArray,
         keyCenters: DoubleArray,
-        topK: Int = 5
+        topK: Int = 5,
+        enableOpenSyllable: Boolean = true
     ): MoranDecodeResult {
         if (xs.size < 2 || !ensureLoaded()) {
             return MoranDecodeResult(emptyList(), 0.0, 0.0, 0.0)
@@ -270,7 +272,8 @@ class MoranOnnxEngine(private val appContext: Context) {
             keyCenters = keyCenters,
             beamWidth = 64,
             topK = topK,
-            straightness = straightness
+            straightness = straightness,
+            enableOpenSyllable = enableOpenSyllable
         )
         val tEnd = SystemClock.elapsedRealtimeNanos()
 

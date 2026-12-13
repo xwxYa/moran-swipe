@@ -679,4 +679,103 @@ class MoranSwipeAlignmentTest {
         assertEquals("Top-1 must remain qi", "qi", cands[0].code)
         assertTrue("qtui should be injected into Top-3 alt chips: ${cands.map { it.code }}", cands.take(3).any { it.code == "qtui" })
     }
+
+    @Test
+    fun testOpenSyllableDualTrackDecodesOovAndBlocksNonSyllables() {
+        val trieFile = resolveM3File("m3/assets/moran_trie.bin")
+        val trie = MoranBinaryTrie.load(trieFile.readBytes())
+        // 1) 动态加载的 FLAG_SYLLABLE 合法自然码双拼音节表应覆盖 400+ 音节（409 标准 + 飞键）且绝不包含纯两码词简码（如 cx / hm / aj）
+        assertTrue("Expected >=400 dynamic syllables, got ${trie.numSyllables}", trie.numSyllables >= 400)
+        assertTrue("Expected 'lz' valid syllable", trie.isValidTwoCharSyllable('l' - 'a', 'z' - 'a'))
+        assertTrue("Expected 'nk' valid syllable", trie.isValidTwoCharSyllable('n' - 'a', 'k' - 'a'))
+        assertTrue("Expected 'dz' valid syllable", trie.isValidTwoCharSyllable('d' - 'a', 'z' - 'a'))
+        assertTrue("Expected fly syllable 'qo' valid", trie.isValidTwoCharSyllable('q' - 'a', 'o' - 'a'))
+        assertFalse("Shorthand 'cx' must NOT be treated as a syllable", trie.isValidTwoCharSyllable('c' - 'a', 'x' - 'a'))
+        assertFalse("Shorthand 'hm' must NOT be treated as a syllable", trie.isValidTwoCharSyllable('h' - 'a', 'm' - 'a'))
+
+        // 2) 全量两字词（含零权补录）应已在前缀树中转正：kjpl / gvpl / lakr / loub
+        for (code in listOf("kjpl", "gvpl", "lakr", "loub")) {
+            assertNotNull("Expanded trie must include 2-char word $code", trie.lookupPreview(code))
+        }
+
+        // 3) 构造词库外新词 lznk（类脑）与 xnwfqu（新闻区）的清晰发射矩阵，验证开放双拼轨道直出 Top-1
+        val kc = standardQwertyNormalizedCenters()
+        fun synthLogits(code: String): FloatArray {
+            val seqLen = 64
+            val vocab = 27
+            val arr = FloatArray(seqLen * vocab) { -14f }
+            for (t in 0 until seqLen) arr[t * vocab + 26] = -0.02f
+            val step = 52 / maxOf(1, code.length - 1)
+            for (i in code.indices) {
+                val f = 4 + i * step
+                val ci = code[i] - 'a'
+                arr[f * vocab + ci] = -0.02f
+                arr[f * vocab + 26] = -8.0f
+            }
+            return arr
+        }
+        for (oovCode in listOf("lznk", "kedz", "xnwfqu", "kjzixi")) {
+            val logits = synthLogits(oovCode)
+            val sIdx = oovCode.first() - 'a'
+            val eIdx = oovCode.last() - 'a'
+            val resOn = trie.decode(
+                logEmissions = logits,
+                startX = kc[sIdx * 2],
+                startY = kc[sIdx * 2 + 1],
+                endX = kc[eIdx * 2],
+                endY = kc[eIdx * 2 + 1],
+                keyCenters = kc,
+                beamWidth = 40,
+                topK = 5,
+                enableOpenSyllable = true
+            )
+            assertTrue("Expected non-empty candidates for $oovCode", resOn.isNotEmpty())
+            assertEquals("Open-syllable track must decode OOV $oovCode as Top-1", oovCode, resOn[0].code)
+
+            val resOff = trie.decode(
+                logEmissions = logits,
+                startX = kc[sIdx * 2],
+                startY = kc[sIdx * 2 + 1],
+                endX = kc[eIdx * 2],
+                endY = kc[eIdx * 2 + 1],
+                keyCenters = kc,
+                beamWidth = 40,
+                topK = 5,
+                enableOpenSyllable = false
+            )
+            assertFalse("When open-syllable disabled, pure OOV $oovCode should not appear", resOff.any { it.code == oovCode })
+        }
+    }
+
+    @Test
+    fun testTelemetryTapRegretAndImmediateDiscard() {
+        var nowMs = 1000L
+        val lines = ArrayList<String>()
+        val core = MoranTelemetryCore(emitLine = { lines.add(it) }, clockMs = { nowMs })
+        core.enabled = true
+        val lay = MoranKeyboardContext(1220, 2608, 3f, 939f, 587f, "Right", 77, 30, 100, 0)
+
+        // 吸附后 800ms 内按退格应记录 tap_regret
+        core.onLetterTapSample(MoranTapSample('o', 0.89, 0.18, 0.04, 0.01, lay, rawCh = 'p', absorbed = true))
+        nowMs = 1800L
+        core.onTapBackspace()
+        assertEquals(2, lines.size)
+        assertTrue(lines[1].contains("\"type\":\"tap_regret\""))
+        assertTrue(lines[1].contains("\"raw_ch\":\"p\""))
+        assertTrue(lines[1].contains("\"final_ch\":\"o\""))
+        assertTrue(lines[1].contains("\"delta_ms\":800"))
+
+        // 超过 2000ms 后按退格不应误记反悔
+        core.onLetterTapSample(MoranTapSample('o', 0.89, 0.18, 0.04, 0.01, lay, rawCh = 'p', absorbed = true))
+        nowMs = 5000L
+        core.onTapBackspace()
+        assertEquals(3, lines.size)
+
+        // discardPendingInMemory 应立刻丢弃内存挂起状态不落盘
+        val dummyTrace = MoranSwipeTrace(doubleArrayOf(0.1, 0.2), doubleArrayOf(0.2, 0.3), doubleArrayOf(0.0, 50.0), standardQwertyNormalizedCenters(), lay)
+        core.onSwipeSubmitted(dummyTrace, listOf(MoranSwipeCandidate("womn", "我们", -1.0, -1.0, 0)))
+        core.discardPendingInMemory()
+        core.onSessionEnded("clear")
+        assertEquals(3, lines.size)
+    }
 }

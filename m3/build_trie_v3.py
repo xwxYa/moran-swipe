@@ -54,6 +54,7 @@ NODE_SIZE = struct.calcsize(NODE_FMT)
 EDGE_FMT = "<I"  # 4 bytes: (char_idx << 24) | child_node_id
 
 ENTRY_HAS_CODE = 0x80
+FLAG_SYLLABLE = 0x40  # 魔然 moran.chars 合法两码双拼音节（含动态飞键展开），供开放双拼副轨零硬编码动态加载
 FLAG_SHORT4 = 0x20  # 独占 4~5 码简写/成语标记（给温和克制分，防抢常见两字全拼）
 
 LETTERS = "abcdefghijklmnopqrstuvwxyz"
@@ -103,10 +104,10 @@ def _load_thumb_field(summary_path: pathlib.Path) -> Tuple[Tuple[float, float, f
 def collect_moran_codes(
     upstream_dir: pathlib.Path,
     *,
-    max_2char_base: int = 65000,
-    max_3char_base: int = 25000,
+    max_2char_base: int = 300000,
+    max_3char_base: int = 50000,
     max_4char_base: int = 65000,
-    max_extra_words: int = 20000,
+    max_extra_words: int = 35000,
 ) -> Tuple[Dict[str, _CodeRecord], dict]:
     """扫描上游全套魔然词典，聚合完整合法滑行编码表（保留全部 95,114 条简写）。"""
     t0 = time.perf_counter()
@@ -139,7 +140,7 @@ def collect_moran_codes(
             rec.flags &= ~FLAG_SHORT4
         if not (flags & FLAG_CHAR_AUX):
             rec.flags &= ~FLAG_CHAR_AUX
-        rec.flags |= (flags & (FLAG_FIXED | FLAG_FLY | FLAG_MULTI | FLAG_EXTRA))
+        rec.flags |= (flags & (FLAG_FIXED | FLAG_FLY | FLAG_MULTI | FLAG_EXTRA | FLAG_SYLLABLE))
         if is_fixed_primary and not rec.fixed_preview:
             rec.preview = preview
             rec.fixed_preview = True
@@ -175,13 +176,14 @@ def collect_moran_codes(
         for syl, (ch, w) in syl_top_char.items():
             sw = scale_char_weight_for_swipe(w)
             for expanded, is_fly in expand_syllables_with_fly([syl], fly_map):
-                fl = FLAG_FLY if is_fly else 0
+                fl = FLAG_SYLLABLE | (FLAG_FLY if is_fly else 0)
                 register(expanded, ch, sw * (0.92 if is_fly else 1.0), fl, clear_short4_if_regular=True)
                 stats["syl_2key"] += 1
 
-    # 2) moran.base：建立全量词频真值表 + 精选高频 2/3/4 字全双拼词
+    # 2) moran.base：建立全量词频真值表 + 全量 2 字词（含权重 0 温和底权补录）+ 高频 3/4 字词全双拼
     word_freq: Dict[str, int] = {}
     buckets: Dict[int, List[Tuple[int, str, Tuple[str, ...]]]] = {2: [], 3: [], 4: []}
+    zero_weight_2char: List[Tuple[str, Tuple[str, ...]]] = []
 
     base_path = upstream_dir / "moran.base.dict.yaml"
     if base_path.exists():
@@ -191,7 +193,9 @@ def collect_moran_codes(
             if weight > word_freq.get(text, 0):
                 word_freq[text] = weight
             wlen = len(text)
-            if wlen not in buckets or weight <= 0:
+            if wlen not in buckets:
+                continue
+            if weight <= 0 and wlen != 2:
                 continue
             if not _is_cjk_word(text):
                 continue
@@ -207,7 +211,10 @@ def collect_moran_codes(
                     break
                 syls.append(s)
             if ok:
-                buckets[wlen].append((weight, text, tuple(syls)))
+                if weight > 0:
+                    buckets[wlen].append((weight, text, tuple(syls)))
+                elif wlen == 2:
+                    zero_weight_2char.append((text, tuple(syls)))
 
     limits = {2: max_2char_base, 3: max_3char_base, 4: max_4char_base}
     for wlen, lim in limits.items():
@@ -218,6 +225,14 @@ def collect_moran_codes(
                 fl = (FLAG_FLY if is_fly else 0) | (FLAG_MULTI if wlen >= 3 else 0)
                 register(expanded, text, float(w) * (0.92 if is_fly else 1.0), fl, clear_short4_if_regular=True)
                 stats[f"base_{wlen}char"] += 1
+
+    # 补录 moran.base 中权重为 0 的合法两字词（如 落手 loub），仅补未收录码并给温和极低底权 8.0，绝不抢占高频词
+    for text, syls in zero_weight_2char:
+        for expanded, is_fly in expand_syllables_with_fly(syls, fly_map):
+            if expanded not in records:
+                fl = FLAG_FLY if is_fly else 0
+                register(expanded, text, 8.0 * (0.92 if is_fly else 1.0), fl, clear_short4_if_regular=True)
+                stats["base_2char_zero_added"] += 1
 
     # 3) 扩展词库（words / computer / moe / tencent）：补充词频表 + 精选高价值新词与四字成语
     extra_candidates: List[Tuple[float, str, Tuple[str, ...]]] = []
@@ -483,6 +498,28 @@ class BinaryMoranTrieDecoder:
         self.edges = struct.unpack_from(f"<{num_edges}I", raw, node_end)
         self.str_pool = raw[edge_end:str_end]
 
+        # 动态从根节点 2 层扫描 FLAG_SYLLABLE，零硬编码构建开放双拼音节转移表（兼容老版无此位的前缀树）
+        self.syl_next: List[List[int]] = [[] for _ in range(26)]
+        self.syl_logw: List[float] = [3.0] * 676
+        self.num_syllables = 0
+        s0 = self.edge_start[0]
+        c0 = self.edge_count[0]
+        for i in range(c0):
+            p1 = self.edges[s0 + i]
+            ch1 = p1 >> 24
+            n1 = p1 & 0xFFFFFF
+            s1 = self.edge_start[n1]
+            c1 = self.edge_count[n1]
+            for j in range(c1):
+                p2 = self.edges[s1 + j]
+                ch2 = p2 >> 24
+                n2 = p2 & 0xFFFFFF
+                ef2 = self.entry_flags[n2]
+                if (ef2 & ENTRY_HAS_CODE) and (ef2 & FLAG_SYLLABLE):
+                    self.syl_next[ch1].append(ch2)
+                    self.syl_logw[ch1 * 26 + ch2] = max(2.5, self.top_log_w[n2])
+                    self.num_syllables += 1
+
     def find_child(self, node_id: int, char_idx: int) -> int:
         start = self.edge_start[node_id]
         count = self.edge_count[node_id]
@@ -522,6 +559,117 @@ class BinaryMoranTrieDecoder:
             "flags": ef & 0x7F,
         }
 
+    def _decode_open_syllables(
+        self,
+        log_emissions: np.ndarray,
+        *,
+        beam_width: int = 32,
+        max_len: int = 8,
+        topk_chars_per_step: int = 8,
+    ) -> List[Tuple[str, float]]:
+        """开放自然码双拼音节 CTC 束搜索（4~8 键偶数长度合法双拼音节自由拼接），1:1 对齐 Kotlin 版。"""
+        if self.num_syllables <= 0:
+            return []
+        T, V = log_emissions.shape
+        blank_idx = V - 1
+
+        def logaddexp(a: float, b: float) -> float:
+            if a <= NEG_INF * 0.5:
+                return b
+            if b <= NEG_INF * 0.5:
+                return a
+            if a > b:
+                return a + math.log1p(math.exp(b - a))
+            return b + math.log1p(math.exp(a - b))
+
+        beams: Dict[str, List[float]] = {"": [0.0, NEG_INF, -1]}
+        for t in range(T):
+            frame = log_emissions[t]
+            lp_blank = float(frame[blank_idx])
+            if lp_blank > -0.015:
+                for st in beams.values():
+                    p_tot = logaddexp(st[0], st[1])
+                    st[0] = p_tot + lp_blank
+                    st[1] = NEG_INF
+                continue
+
+            letter_scores = frame[:26]
+            order = sorted(range(26), key=lambda c: float(letter_scores[c]), reverse=True)
+            k_lim = min(topk_chars_per_step, 26)
+            max_l = float(letter_scores[order[0]])
+            active_chars = [
+                (c, float(letter_scores[c]))
+                for c in order[:k_lim]
+                if float(letter_scores[c]) >= max_l - 9.0
+            ]
+
+            next_beams: Dict[str, List[float]] = {}
+
+            def add_open(code_k: str, is_blank: bool, val: float, last_c: int) -> None:
+                st = next_beams.get(code_k)
+                if st is None:
+                    if is_blank:
+                        next_beams[code_k] = [val, NEG_INF, last_c]
+                    else:
+                        next_beams[code_k] = [NEG_INF, val, last_c]
+                else:
+                    if is_blank:
+                        st[0] = logaddexp(st[0], val)
+                    else:
+                        st[1] = logaddexp(st[1], val)
+
+            for code_s, st in beams.items():
+                pb, pnb, last_c = st[0], st[1], int(st[2])
+                p_total = logaddexp(pb, pnb)
+                add_open(code_s, True, p_total + lp_blank, last_c)
+                if last_c >= 0 and pnb > NEG_INF * 0.5:
+                    add_open(code_s, False, pnb + float(letter_scores[last_c]), last_c)
+                clen = len(code_s)
+                if clen >= max_len:
+                    continue
+                if (clen & 1) == 0:
+                    for c_idx, lp_c in active_chars:
+                        if not self.syl_next[c_idx]:
+                            continue
+                        nk = code_s + LETTERS[c_idx]
+                        if c_idx == last_c:
+                            if pb > NEG_INF * 0.5:
+                                add_open(nk, False, pb + lp_c, c_idx)
+                        else:
+                            add_open(nk, False, p_total + lp_c, c_idx)
+                else:
+                    prev_c = LETTER_TO_IDX[code_s[-1]]
+                    allowed = self.syl_next[prev_c]
+                    for c_idx, lp_c in active_chars:
+                        if c_idx not in allowed:
+                            continue
+                        nk = code_s + LETTERS[c_idx]
+                        if c_idx == last_c:
+                            if pb > NEG_INF * 0.5:
+                                add_open(nk, False, pb + lp_c, c_idx)
+                        else:
+                            add_open(nk, False, p_total + lp_c, c_idx)
+
+            if len(next_beams) > beam_width:
+                scored = sorted(
+                    next_beams.items(),
+                    key=lambda kv: logaddexp(kv[1][0], kv[1][1]),
+                    reverse=True,
+                )[:beam_width]
+                beams = dict(scored)
+            else:
+                beams = next_beams
+
+        out: List[Tuple[str, float]] = []
+        for code_s, st in beams.items():
+            clen = len(code_s)
+            if clen >= 4 and (clen & 1) == 0:
+                sc = logaddexp(st[0], st[1])
+                if sc > NEG_INF * 0.5:
+                    out.append((code_s, sc))
+        out.sort(key=lambda x: x[1], reverse=True)
+        return out[:6]
+
     def decode(
         self,
         log_emissions: np.ndarray,
@@ -537,6 +685,9 @@ class BinaryMoranTrieDecoder:
         short4_penalty: float = 0.35,
         endpoint_weight: float = 0.35,
         topk_chars_per_step: int = 10,
+        enable_open_syllable: bool = True,
+        open_oov_offset: float = -0.5,
+        open_top1_ctc_margin: float = 1.5,
     ) -> List[dict]:
         """执行前缀树掩码 CTC Beam Search + 2D 拇指畸变场起终点软重排，返回 Top-K 魔然编码。"""
         if log_emissions.ndim == 3:
@@ -666,6 +817,77 @@ class BinaryMoranTrieDecoder:
                 d1 = math.hypot((ex - p1x) / 0.09, (ey - p1y) / 0.17)
                 c["score"] = float(c["score"] - endpoint_weight * (d0 + d1))
             cands.sort(key=lambda x: x["score"], reverse=True)
+
+        # 双轨门控开放双拼融合：仅在声学碾压树内最优时竞逐 Top-1；备选区最多占 1 格防刷屏
+        if enable_open_syllable and self.num_syllables > 0:
+            open_raw = self._decode_open_syllables(log_emissions)
+            if open_raw:
+                existing_codes = {c["code"] for c in cands}
+                tree_best_ctc = max((c["ctc_score"] for c in cands[:3]), default=-99.0)
+                top1_score = cands[0]["score"] if cands else -99.0
+                open_top1_cand: Optional[dict] = None
+                open_alt_cand: Optional[dict] = None
+                has_ep = (
+                    endpoint_weight > 0.0
+                    and start_xy is not None
+                    and end_xy is not None
+                    and key_centers is not None
+                )
+                sx, sy = start_xy if has_ep else (0.0, 0.0)
+                ex, ey = end_xy if has_ep else (0.0, 0.0)
+                wx0, wx1, wx2 = self.thumb_wx
+                wy0, wy1, wy2 = self.thumb_wy
+
+                for ocode, octc in open_raw:
+                    if ocode in existing_codes:
+                        continue
+                    n_syl = len(ocode) // 2
+                    avg_sw = sum(
+                        self.syl_logw[LETTER_TO_IDX[ocode[i]] * 26 + LETTER_TO_IDX[ocode[i + 1]]]
+                        for i in range(0, len(ocode), 2)
+                    ) / n_syl
+                    len_pen = 0.25 * (n_syl - 2)
+                    ep_pen = 0.0
+                    if has_ep:
+                        c0 = key_centers[LETTER_TO_IDX[ocode[0]]]
+                        c1 = key_centers[LETTER_TO_IDX[ocode[-1]]]
+                        p0x = float(c0[0]) + (wx0 + wx1 * float(c0[0]) + wx2 * float(c0[1]))
+                        p0y = float(c0[1]) + (wy0 + wy1 * float(c0[0]) + wy2 * float(c0[1]))
+                        p1x = float(c1[0]) + (wx0 + wx1 * float(c1[0]) + wx2 * float(c1[1]))
+                        p1y = float(c1[1]) + (wy0 + wy1 * float(c1[0]) + wy2 * float(c1[1]))
+                        d0 = math.hypot((sx - p0x) / 0.09, (sy - p0y) / 0.17)
+                        d1 = math.hypot((ex - p1x) / 0.09, (ey - p1y) / 0.17)
+                        ep_pen = endpoint_weight * (d0 + d1)
+                    raw_score = octc + open_oov_offset + 0.15 * (avg_sw - 5.0) - len_pen - ep_pen
+                    can_beat_top1 = (octc >= tree_best_ctc + open_top1_ctc_margin)
+                    final_score = raw_score if can_beat_top1 else min(raw_score, top1_score - 0.05)
+                    item = {
+                        "code": ocode,
+                        "preview": ocode,
+                        "score": float(final_score),
+                        "ctc_score": float(octc),
+                        "flags": FLAG_SYLLABLE,
+                    }
+                    if can_beat_top1 and final_score > top1_score:
+                        if open_top1_cand is None or final_score > open_top1_cand["score"]:
+                            if open_top1_cand is not None and (
+                                open_alt_cand is None or open_top1_cand["score"] > open_alt_cand["score"]
+                            ):
+                                open_alt_cand = open_top1_cand
+                            open_top1_cand = item
+                        elif open_alt_cand is None or final_score > open_alt_cand["score"]:
+                            open_alt_cand = item
+                    else:
+                        if open_alt_cand is None or final_score > open_alt_cand["score"]:
+                            open_alt_cand = item
+
+                if open_top1_cand is not None:
+                    cands.append(open_top1_cand)
+                if open_alt_cand is not None:
+                    # 仅保留至多 1 个开放备选，且若已在 Top-1 霸榜则只给它留作 Top-2 备选
+                    if open_top1_cand is None or open_alt_cand["code"] != open_top1_cand["code"]:
+                        cands.append(open_alt_cand)
+                cands.sort(key=lambda x: x["score"], reverse=True)
 
         return cands[:top_k]
 

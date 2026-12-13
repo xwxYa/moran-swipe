@@ -47,6 +47,7 @@ class MoranSwipeGestureController(
     val engine: MoranOnnxEngine by lazy { MoranOnnxEngine.getInstance(context) }
 
     var enabled: Boolean = true
+    var openSyllableEnabled: Boolean = true
     var captureTrace: Boolean = false
     var tapHeatmapStrength: TapHeatmapStrength = TapHeatmapStrength.Standard
     var tapAdaptiveBiasEnabled: Boolean = true
@@ -483,7 +484,7 @@ class MoranSwipeGestureController(
                                 )
                             )
 
-                            if (captureTrace && !isPasswordSuspended) {
+                            if (captureTrace && !isPasswordSuspended && !isAsciiMode) {
                                 onLetterTapSample?.invoke(
                                     MoranTapSample(
                                         ch = finalCh,
@@ -547,7 +548,7 @@ class MoranSwipeGestureController(
             ts[i] = max(0.0, rawT[i] - t0)
         }
         val kcSnapshot = normalizedKeyCenters.copyOf()
-        val traceSnapshot = if (captureTrace) {
+        val traceSnapshot = if (captureTrace && !isPasswordSuspended && !isAsciiMode) {
             MoranSwipeTrace(
                 xs = xs.copyOf(),
                 ys = ys.copyOf(),
@@ -559,7 +560,11 @@ class MoranSwipeGestureController(
             null
         }
 
-        engine.decodeAsync(xs, ys, ts, kcSnapshot, topK = 5) { res ->
+        engine.decodeAsync(
+            xs, ys, ts, kcSnapshot,
+            topK = 5,
+            enableOpenSyllable = openSyllableEnabled
+        ) { res ->
             if (res.candidates.isNotEmpty()) {
                 mainHandler.post {
                     onSwipeDecoded(res.candidates, traceSnapshot)

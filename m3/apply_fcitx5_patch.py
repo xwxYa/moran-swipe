@@ -270,6 +270,19 @@ def apply_all(
     )
     print(
         patch_once(
+            app_res / "values/strings.xml",
+            'name="moran_open_syllable_enabled"',
+            '    <string name="tap_debug_overlay_summary">Show translucent predicted key heatboxes and raw tap points</string>\n',
+            '    <string name="tap_debug_overlay_summary">Show translucent predicted key heatboxes and raw tap points</string>\n'
+            '    <string name="moran_open_syllable_enabled">Open double-pinyin free swipe</string>\n'
+            '    <string name="moran_open_syllable_enabled_summary">Allow out-of-vocabulary words &amp; phrases via valid ZRM syllables (Rime gram composes hanzi)</string>\n'
+            '    <string name="moran_telemetry_clear">Clear local training logs</string>\n'
+            '    <string name="moran_telemetry_clear_summary">Toggle once to delete all local telemetry-*.jsonl files immediately</string>\n'
+            '    <string name="moran_telemetry_cleared_toast">Cleared %d local telemetry file(s)</string>\n',
+        )
+    )
+    print(
+        patch_once(
             app_res / "values-zh-rCN/strings.xml",
             'name="moran_swipe_enabled"',
             '    <string name="keyboard_side_padding">键盘两侧边距</string>\n',
@@ -330,6 +343,19 @@ def apply_all(
             '    <string name="tap_debug_overlay_summary">在键盘叠加半透明预测热区框、真实落点红点与吸附连线</string>\n',
         )
     )
+    print(
+        patch_once(
+            app_res / "values-zh-rCN/strings.xml",
+            'name="moran_open_syllable_enabled"',
+            '    <string name="tap_debug_overlay_summary">在键盘叠加半透明预测热区框、真实落点红点与吸附连线</string>\n',
+            '    <string name="tap_debug_overlay_summary">在键盘叠加半透明预测热区框、真实落点红点与吸附连线</string>\n'
+            '    <string name="moran_open_syllable_enabled">开放双拼自由滑行</string>\n'
+            '    <string name="moran_open_syllable_enabled_summary">允许词库外新词、口语多音字与自由短语按合法自然码音节拼装出码</string>\n'
+            '    <string name="moran_telemetry_clear">清空本地采样文件</string>\n'
+            '    <string name="moran_telemetry_clear_summary">轻点一次即删除本机全部 telemetry-*.jsonl 日志并自动归位</string>\n'
+            '    <string name="moran_telemetry_cleared_toast">已清空 %d 个本地采样文件</string>\n',
+        )
+    )
 
     # 5) AppPrefs.kt: 补齐滑行开关 + 轨迹风格四档 + 自由单手模式（宽 60..97% + 水平偏移 0..100%）
     app_prefs = app_java / "data/prefs/AppPrefs.kt"
@@ -368,9 +394,17 @@ def apply_all(
             '        val moranSwipeEnabled = switch(\n'
             '            R.string.moran_swipe_enabled, "moran_swipe_enabled", true\n'
             "        )\n\n"
+            "        val moranOpenSyllableEnabled = switch(\n"
+            '            R.string.moran_open_syllable_enabled, "moran_open_syllable_enabled", true,\n'
+            "            R.string.moran_open_syllable_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
             "        val moranTelemetryEnabled = switch(\n"
             '            R.string.moran_telemetry_enabled, "moran_telemetry_enabled", false,\n'
             "            R.string.moran_telemetry_enabled_summary\n"
+            "        )\n\n"
+            "        val moranTelemetryClear = switch(\n"
+            '            R.string.moran_telemetry_clear, "moran_telemetry_clear", false,\n'
+            "            R.string.moran_telemetry_clear_summary\n"
             "        )\n\n"
             "        val swipeTrailStyle = enumList(\n"
             '            R.string.swipe_trail_style, "swipe_trail_style", SwipeTrailStyle.ThemeRibbon\n'
@@ -401,6 +435,35 @@ def apply_all(
             "        val tapDebugOverlayEnabled = switch(\n"
             '            R.string.tap_debug_overlay_enabled, "tap_debug_overlay_enabled", false,\n'
             "            R.string.tap_debug_overlay_summary\n"
+            "        )\n",
+        )
+    )
+    # 兼容 v0.3.0 补丁树：增补 moranOpenSyllableEnabled 与 moranTelemetryClear
+    print(
+        patch_once(
+            app_prefs,
+            "val moranOpenSyllableEnabled =",
+            '        val moranSwipeEnabled = switch(\n'
+            '            R.string.moran_swipe_enabled, "moran_swipe_enabled", true\n'
+            "        )\n\n"
+            "        val moranTelemetryEnabled = switch(\n"
+            '            R.string.moran_telemetry_enabled, "moran_telemetry_enabled", false,\n'
+            "            R.string.moran_telemetry_enabled_summary\n"
+            "        )\n",
+            '        val moranSwipeEnabled = switch(\n'
+            '            R.string.moran_swipe_enabled, "moran_swipe_enabled", true\n'
+            "        )\n\n"
+            "        val moranOpenSyllableEnabled = switch(\n"
+            '            R.string.moran_open_syllable_enabled, "moran_open_syllable_enabled", true,\n'
+            "            R.string.moran_open_syllable_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
+            "        val moranTelemetryEnabled = switch(\n"
+            '            R.string.moran_telemetry_enabled, "moran_telemetry_enabled", false,\n'
+            "            R.string.moran_telemetry_enabled_summary\n"
+            "        )\n\n"
+            "        val moranTelemetryClear = switch(\n"
+            '            R.string.moran_telemetry_clear, "moran_telemetry_clear", false,\n'
+            "            R.string.moran_telemetry_clear_summary\n"
             "        )\n",
         )
     )
@@ -435,6 +498,35 @@ def apply_all(
             "        val tapDebugOverlayEnabled = switch(\n"
             '            R.string.tap_debug_overlay_enabled, "tap_debug_overlay_enabled", false,\n'
             "            R.string.tap_debug_overlay_summary\n"
+            "        )\n",
+        )
+    )
+    # 兼容 v0.3.0 补丁树：增补 moranOpenSyllableEnabled 与 moranTelemetryClear
+    print(
+        patch_once(
+            app_prefs,
+            "val moranOpenSyllableEnabled =",
+            '        val moranSwipeEnabled = switch(\n'
+            '            R.string.moran_swipe_enabled, "moran_swipe_enabled", true\n'
+            "        )\n\n"
+            "        val moranTelemetryEnabled = switch(\n"
+            '            R.string.moran_telemetry_enabled, "moran_telemetry_enabled", false,\n'
+            "            R.string.moran_telemetry_enabled_summary\n"
+            "        )\n",
+            '        val moranSwipeEnabled = switch(\n'
+            '            R.string.moran_swipe_enabled, "moran_swipe_enabled", true\n'
+            "        )\n\n"
+            "        val moranOpenSyllableEnabled = switch(\n"
+            '            R.string.moran_open_syllable_enabled, "moran_open_syllable_enabled", true,\n'
+            "            R.string.moran_open_syllable_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
+            "        val moranTelemetryEnabled = switch(\n"
+            '            R.string.moran_telemetry_enabled, "moran_telemetry_enabled", false,\n'
+            "            R.string.moran_telemetry_enabled_summary\n"
+            "        )\n\n"
+            "        val moranTelemetryClear = switch(\n"
+            '            R.string.moran_telemetry_clear, "moran_telemetry_clear", false,\n'
+            "            R.string.moran_telemetry_clear_summary\n"
             "        )\n",
         )
     )
@@ -1058,13 +1150,37 @@ def apply_all(
             "    private val keepLettersUppercase by AppPrefs.getInstance().keyboard.keepLettersUppercase\n",
             "    private val keepLettersUppercase by AppPrefs.getInstance().keyboard.keepLettersUppercase\n"
             "    private val moranSwipeEnabled by AppPrefs.getInstance().keyboard.moranSwipeEnabled\n"
-            "    private val moranTelemetryEnabled by AppPrefs.getInstance().keyboard.moranTelemetryEnabled\n"
+            "    private val moranOpenSyllableEnabled by AppPrefs.getInstance().keyboard.moranOpenSyllableEnabled\n"
+            "    private val moranTelemetryEnabledPref = AppPrefs.getInstance().keyboard.moranTelemetryEnabled\n"
+            "    private val moranTelemetryEnabled by moranTelemetryEnabledPref\n"
+            "    private val moranTelemetryClear = AppPrefs.getInstance().keyboard.moranTelemetryClear\n"
             "    private val tapHeatmapMode by AppPrefs.getInstance().keyboard.tapHeatmapMode\n"
             "    private val brokenCodeMode by AppPrefs.getInstance().keyboard.brokenCodeMode\n"
             "    private val tapAdaptiveBiasEnabled by AppPrefs.getInstance().keyboard.tapAdaptiveBiasEnabled\n"
             "    private val tapAdaptiveBiasReset = AppPrefs.getInstance().keyboard.tapAdaptiveBiasReset\n"
             "    private val tapDebugOverlayEnabled by AppPrefs.getInstance().keyboard.tapDebugOverlayEnabled\n"
             "    private val telemetryRecorder = MoranTelemetryRecorder.getInstance(context)\n\n"
+            "    private fun triggerClearTelemetryFiles() {\n"
+            "        moranTelemetryClear.setValue(false)\n"
+            "        telemetryRecorder.clearAllFilesAsync { deleted ->\n"
+            "            post {\n"
+            "                android.widget.Toast.makeText(\n"
+            "                    context.applicationContext,\n"
+            "                    context.getString(R.string.moran_telemetry_cleared_toast, deleted),\n"
+            "                    android.widget.Toast.LENGTH_SHORT\n"
+            "                ).show()\n"
+            "            }\n"
+            "        }\n"
+            "    }\n\n"
+            "    @Keep\n"
+            "    private val moranTelemetryEnabledListener = ManagedPreference.OnChangeListener<Boolean> { _, enabled ->\n"
+            "        telemetryRecorder.setEnabled(enabled)\n"
+            "        swipeController.captureTrace = enabled && !moranSwipeSuspendedForPassword\n"
+            "    }\n\n"
+            "    @Keep\n"
+            "    private val moranTelemetryClearListener = ManagedPreference.OnChangeListener<Boolean> { _, trigger ->\n"
+            "        if (trigger) triggerClearTelemetryFiles()\n"
+            "    }\n\n"
             "    var moranSwipeSuspendedForPassword: Boolean = false\n"
             "    var onBrokenCodeSuggestionChip: ((rawCode: String, fixedCode: String, fixedPreview: String) -> Unit)? = null\n\n"
             "    private val tapStrokeBuffer = ArrayList<RecordedTapPoint>(12)\n"
@@ -1116,6 +1232,7 @@ def apply_all(
             "    }\n\n"
             "    fun onTapBackspacePressed() {\n"
             "        tapSessionHadBackspace = true\n"
+            "        telemetryRecorder.onTapBackspace()\n"
             "        if (tapStrokeBuffer.isNotEmpty()) {\n"
             "            tapStrokeBuffer.removeAt(tapStrokeBuffer.size - 1)\n"
             "        }\n"
@@ -1205,9 +1322,13 @@ def apply_all(
             "            swipeController.engine.resetAdaptiveTapBias()\n"
             "            tapAdaptiveBiasReset.setValue(false)\n"
             "        }\n"
+            "        if (moranTelemetryClear.getValue()) {\n"
+            "            triggerClearTelemetryFiles()\n"
+            "        }\n"
             "        telemetryRecorder.setEnabled(moranTelemetryEnabled)\n"
             "        swipeController.isPasswordSuspended = moranSwipeSuspendedForPassword\n"
             "        swipeController.enabled = moranSwipeEnabled && !moranSwipeSuspendedForPassword\n"
+            "        swipeController.openSyllableEnabled = moranOpenSyllableEnabled\n"
             "        swipeController.captureTrace = moranTelemetryEnabled && !moranSwipeSuspendedForPassword\n"
             "        swipeController.tapHeatmapStrength = tapHeatmapMode.strength\n"
             "        swipeController.brokenCodeMode = brokenCodeMode.mode\n"
@@ -1235,6 +1356,101 @@ def apply_all(
             "        updateAlphabetKeys()\n"
             "        swipeController.warmup()\n"
             "    }\n",
+        )
+    )
+    # 兼容 v0.3.0 补丁树：TextKeyboard 增补开放双拼开关、即时采样监听、一键清空采样与退格反悔联动
+    print(
+        patch_once(
+            text_kb,
+            "private val moranOpenSyllableEnabled",
+            "    private val moranSwipeEnabled by AppPrefs.getInstance().keyboard.moranSwipeEnabled\n"
+            "    private val moranTelemetryEnabled by AppPrefs.getInstance().keyboard.moranTelemetryEnabled\n"
+            "    private val tapHeatmapMode by AppPrefs.getInstance().keyboard.tapHeatmapMode\n"
+            "    private val brokenCodeMode by AppPrefs.getInstance().keyboard.brokenCodeMode\n"
+            "    private val tapAdaptiveBiasEnabled by AppPrefs.getInstance().keyboard.tapAdaptiveBiasEnabled\n"
+            "    private val tapAdaptiveBiasReset = AppPrefs.getInstance().keyboard.tapAdaptiveBiasReset\n"
+            "    private val tapDebugOverlayEnabled by AppPrefs.getInstance().keyboard.tapDebugOverlayEnabled\n"
+            "    private val telemetryRecorder = MoranTelemetryRecorder.getInstance(context)\n",
+            "    private val moranSwipeEnabled by AppPrefs.getInstance().keyboard.moranSwipeEnabled\n"
+            "    private val moranOpenSyllableEnabled by AppPrefs.getInstance().keyboard.moranOpenSyllableEnabled\n"
+            "    private val moranTelemetryEnabledPref = AppPrefs.getInstance().keyboard.moranTelemetryEnabled\n"
+            "    private val moranTelemetryEnabled by moranTelemetryEnabledPref\n"
+            "    private val moranTelemetryClear = AppPrefs.getInstance().keyboard.moranTelemetryClear\n"
+            "    private val tapHeatmapMode by AppPrefs.getInstance().keyboard.tapHeatmapMode\n"
+            "    private val brokenCodeMode by AppPrefs.getInstance().keyboard.brokenCodeMode\n"
+            "    private val tapAdaptiveBiasEnabled by AppPrefs.getInstance().keyboard.tapAdaptiveBiasEnabled\n"
+            "    private val tapAdaptiveBiasReset = AppPrefs.getInstance().keyboard.tapAdaptiveBiasReset\n"
+            "    private val tapDebugOverlayEnabled by AppPrefs.getInstance().keyboard.tapDebugOverlayEnabled\n"
+            "    private val telemetryRecorder = MoranTelemetryRecorder.getInstance(context)\n\n"
+            "    private fun triggerClearTelemetryFiles() {\n"
+            "        moranTelemetryClear.setValue(false)\n"
+            "        telemetryRecorder.clearAllFilesAsync { deleted ->\n"
+            "            post {\n"
+            "                android.widget.Toast.makeText(\n"
+            "                    context.applicationContext,\n"
+            "                    context.getString(R.string.moran_telemetry_cleared_toast, deleted),\n"
+            "                    android.widget.Toast.LENGTH_SHORT\n"
+            "                ).show()\n"
+            "            }\n"
+            "        }\n"
+            "    }\n\n"
+            "    @Keep\n"
+            "    private val moranTelemetryEnabledListener = ManagedPreference.OnChangeListener<Boolean> { _, enabled ->\n"
+            "        telemetryRecorder.setEnabled(enabled)\n"
+            "        swipeController.captureTrace = enabled && !moranSwipeSuspendedForPassword\n"
+            "    }\n\n"
+            "    @Keep\n"
+            "    private val moranTelemetryClearListener = ManagedPreference.OnChangeListener<Boolean> { _, trigger ->\n"
+            "        if (trigger) triggerClearTelemetryFiles()\n"
+            "    }\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "telemetryRecorder.onTapBackspace()",
+            "    fun onTapBackspacePressed() {\n"
+            "        tapSessionHadBackspace = true\n",
+            "    fun onTapBackspacePressed() {\n"
+            "        tapSessionHadBackspace = true\n"
+            "        telemetryRecorder.onTapBackspace()\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "swipeController.openSyllableEnabled = moranOpenSyllableEnabled",
+            "        if (tapAdaptiveBiasReset.getValue()) {\n"
+            "            swipeController.engine.resetAdaptiveTapBias()\n"
+            "            tapAdaptiveBiasReset.setValue(false)\n"
+            "        }\n"
+            "        telemetryRecorder.setEnabled(moranTelemetryEnabled)\n"
+            "        swipeController.isPasswordSuspended = moranSwipeSuspendedForPassword\n"
+            "        swipeController.enabled = moranSwipeEnabled && !moranSwipeSuspendedForPassword\n",
+            "        if (tapAdaptiveBiasReset.getValue()) {\n"
+            "            swipeController.engine.resetAdaptiveTapBias()\n"
+            "            tapAdaptiveBiasReset.setValue(false)\n"
+            "        }\n"
+            "        if (moranTelemetryClear.getValue()) {\n"
+            "            triggerClearTelemetryFiles()\n"
+            "        }\n"
+            "        telemetryRecorder.setEnabled(moranTelemetryEnabled)\n"
+            "        swipeController.isPasswordSuspended = moranSwipeSuspendedForPassword\n"
+            "        swipeController.enabled = moranSwipeEnabled && !moranSwipeSuspendedForPassword\n"
+            "        swipeController.openSyllableEnabled = moranOpenSyllableEnabled\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "moranTelemetryEnabledPref.registerOnChangeListener(moranTelemetryEnabledListener)",
+            "        showLangSwitchKey.registerOnChangeListener(showLangSwitchKeyListener)\n",
+            "        showLangSwitchKey.registerOnChangeListener(showLangSwitchKeyListener)\n"
+            "        moranTelemetryEnabledPref.registerOnChangeListener(moranTelemetryEnabledListener)\n"
+            "        moranTelemetryClear.registerOnChangeListener(moranTelemetryClearListener)\n"
+            "        if (moranTelemetryClear.getValue()) {\n"
+            "            triggerClearTelemetryFiles()\n"
+            "        }\n",
         )
     )
 

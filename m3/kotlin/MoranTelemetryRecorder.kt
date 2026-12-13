@@ -71,9 +71,16 @@ class MoranTelemetryCore(
     companion object {
         const val SCHEMA_VERSION = 1
         private const val RETYPE_WINDOW_MS = 8_000L
+        private const val TAP_REGRET_WINDOW_MS = 2_000L
         private const val MAX_RETYPE_LEN = 14
         private const val MAX_AUX_LEN = 6
     }
+
+    private data class LastAbsorbedTap(
+        val rawCh: Char,
+        val finalCh: Char,
+        val tsMs: Long
+    )
 
     private data class PendingSwipe(
         val trace: MoranSwipeTrace,
@@ -101,6 +108,7 @@ class MoranTelemetryCore(
 
     private var pendingSwipe: PendingSwipe? = null
     private var undoneSwipe: UndoneSwipe? = null
+    private var lastAbsorbedTap: LastAbsorbedTap? = null
 
     private fun isActive(): Boolean = enabled && !passwordSuspended
 
@@ -110,6 +118,7 @@ class MoranTelemetryCore(
             passwordSuspended = true
             pendingSwipe = null
             undoneSwipe = null
+            lastAbsorbedTap = null
             return
         }
         val wasPwd = passwordSuspended
@@ -119,6 +128,7 @@ class MoranTelemetryCore(
         } else {
             pendingSwipe = null
             undoneSwipe = null
+            lastAbsorbedTap = null
         }
     }
 
@@ -131,7 +141,15 @@ class MoranTelemetryCore(
         if (!newEnabled) {
             pendingSwipe = null
             undoneSwipe = null
+            lastAbsorbedTap = null
         }
+    }
+
+    @Synchronized
+    fun discardPendingInMemory() {
+        pendingSwipe = null
+        undoneSwipe = null
+        lastAbsorbedTap = null
     }
 
     @Synchronized
@@ -208,7 +226,35 @@ class MoranTelemetryCore(
     @Synchronized
     fun onLetterTapSample(sample: MoranTapSample) {
         if (!isActive()) return
-        emitLine(serializeTapJson(sample, clockMs()))
+        val now = clockMs()
+        lastAbsorbedTap = if (sample.absorbed && sample.rawCh != sample.ch) {
+            LastAbsorbedTap(sample.rawCh, sample.ch, now)
+        } else {
+            null
+        }
+        emitLine(serializeTapJson(sample, now))
+    }
+
+    @Synchronized
+    fun onTapBackspace() {
+        if (!isActive()) {
+            lastAbsorbedTap = null
+            return
+        }
+        val last = lastAbsorbedTap ?: return
+        lastAbsorbedTap = null
+        val delta = clockMs() - last.tsMs
+        if (delta in 0L..TAP_REGRET_WINDOW_MS) {
+            val sb = StringBuilder(96)
+            sb.append("{\"v\":").append(SCHEMA_VERSION)
+            sb.append(",\"type\":\"tap_regret\"")
+            sb.append(",\"ts\":").append(clockMs())
+            sb.append(",\"raw_ch\":\"").append(last.rawCh).append('"')
+            sb.append(",\"final_ch\":\"").append(last.finalCh).append('"')
+            sb.append(",\"delta_ms\":").append(delta)
+            sb.append('}')
+            emitLine(sb.toString())
+        }
     }
 
     @Synchronized
@@ -507,12 +553,39 @@ class MoranTelemetryRecorder private constructor(private val appContext: Context
         core.onRetypeBackspace()
     }
 
+    fun onTapBackspace() {
+        core.onTapBackspace()
+    }
+
     fun onLetterTapSample(sample: MoranTapSample) {
         core.onLetterTapSample(sample)
     }
 
     fun onSessionEnded(reason: String) {
         core.onSessionEnded(reason)
+    }
+
+    /**
+     * 清空内存挂起态并在串行写盘线程中删除全部本地 telemetry-*.jsonl 文件，返回删除文件数。
+     */
+    fun clearAllFilesAsync(onDone: ((deletedCount: Int) -> Unit)? = null) {
+        core.discardPendingInMemory()
+        writerExecutor.execute {
+            var deleted = 0
+            try {
+                val base = appContext.getExternalFilesDir(null)
+                val dir = if (base != null) File(base, SUB_DIR) else null
+                if (dir != null && dir.isDirectory) {
+                    val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".jsonl") } ?: emptyArray()
+                    for (f in files) {
+                        if (f.delete()) deleted++
+                    }
+                }
+            } catch (t: Throwable) {
+                Timber.w(t, "MoranTelemetry clearAllFiles failed")
+            }
+            onDone?.invoke(deleted)
+        }
     }
 
     private fun telemetryDir(): File? {
