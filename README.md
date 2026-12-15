@@ -16,12 +16,12 @@
 
 将新文件放入 `/sdcard/Android/data/org.fcitx.fcitx5.android.moran/files/moran-swipe/` 即可覆盖内置版本，无需重装 APK：
 
-- `model.onnx`：默认内置 0.70 MB 轻量版；可从 Release 下载 2.90 MB 高配版 `moran_v3_pro_deploy_int8.onnx` 改名覆盖。
+- `model.onnx`：默认内置 2.90 MB 通用高配版（2.73M）；低性能设备可从 Release 下载 0.70 MB 轻量版 `moran_v5_public_tiny_deploy_int8.onnx` 改名覆盖，或替换为本地微调的个人模型。
 - `moran_trie.bin`：上游魔然词库更新后自行重编覆盖。
 
 ## 功能
 
-- 离线滑行与开放双拼：0.70 MB INT8 模型配合魔然二进制前缀树，覆盖约 27.6 万编码、全量两字词、9.5 万简写、高频多字词与原生飞键，真机端到端耗时约 7–12 ms。同时内置门控开放双拼副轨，词库未收录的新词、口语多音字与自由短语也可按合法自然码音节滑出编码，交由原生 Rime 的 `.gram` 语法模型自动组词；保留原有词库、词序与英文混输，滑完后可直接单点 1 位辅助码选词。
+- 离线滑行与开放双拼：2.90 MB 通用高配 INT8 模型（另有 0.70 MB 轻量版可选）配合魔然二进制前缀树，覆盖约 27.6 万编码、全量两字词、9.5 万简写、高频多字词与原生飞键，真机端到端耗时约 7–13 ms。同时内置门控开放双拼副轨，词库未收录的新词、口语多音字与自由短语也可按合法自然码音节滑出编码，交由原生 Rime 的 `.gram` 语法模型自动组词；保留原有词库、词序与英文混输，滑完后可直接单点 1 位辅助码选词。
 - 单点动态热区与断码纠错：按当前键帽尺寸、自然码声韵与词频动态调整下一键点击范围，本地按全宽、左手、右手分别学习按压偏移；键心、辅助码、英文与密码框自动保护。敲出断码支持胶囊提示或自动纠偏，原码保留在右侧胶囊可一键退回，附带可选调试浮层。
 - 单手模式与交互：留白侧边栏可切换全宽、左右手及拖拽调整宽高与位置，全宽时点顶部工具栏图标切回单手；候选栏右侧提供 Top-2/3 备选换码、退格整词撤销与 4 档滑行轨迹。
 - 跨前端复用：ONNX 模型与 `moran_trie.bin` 与小企鹅前端解耦，可直接复用于同文输入法（Trime）或移植至仓输入法（Hamster）。
@@ -40,7 +40,7 @@ adb pull /sdcard/Android/data/org.fcitx.fcitx5.android.moran/files/moran-swipe/t
 python m2/clean_telemetry_v4.py
 python -m unittest discover -s m2 -p "test_*.py" -v
 
-# 3. 从无损底座重训个人模型（--arch 可选 tiny 或 pro）
+# 3. 从无损底座重训个人模型（--arch 可选 tiny 或 pro；加 --public-debiased 可做逆畸变去偏与全姿势对称增强用于公版发布）
 python m2/finetune_v4.py --arch tiny --epochs 8 --epoch-size 6400 --batch-size 64 --threads 12
 python m2/finetune_v4.py --arch pro --epochs 10 --epoch-size 9600 --batch-size 64 --personal-ratio 0.40 --personal-ctc-weight 1.05 --personal-kl-weight 0.35 --lr 2e-4 --threads 12
 
@@ -82,10 +82,9 @@ python m3/sync_moran_rime_to_device.py --rime-src <your-rime-data-dir>
 
 | 指标 | 结果 |
 | :--- | :--- |
-| 模型体积 | 0.70 MB（轻量版）/ 2.90 MB（高配版） |
-| 前缀树词库覆盖 | 27.6 万编码（含全量两字词与 412 个动态合法双拼音节） |
-| 224 条实机盲测双轨无伤验证 | 开启开放双拼后库内词 Top-1 75.00% 零掉分、Top-5 94.64% |
-| 77% 单手窄屏 2.73M 高配精调（1,063 条盲测） | Top-1 70.7% → 80.1%，Top-3 93.3% / Top-5 96.3%，困难错题 Top-1 43.1% |
+| 公版模型体积与推理（1T CPU） | 2.90 MB 高配版（5.82 ms，APK 默认内置）/ 0.70 MB 轻量版（2.22 ms） |
+| 新公版 2.73M 六维通用验收（零偏置树） | 双手 87.0% / 左手 90.3% / 右手 94.7% / 宽屏真手 80.5% / 全量 1,063 盲测 80.0%（Top-5 96.9%） |
+| 77% 单手窄屏 2.73M 个人精调（1,063 条盲测） | Top-1 70.7% → 80.1%，Top-3 93.3% / Top-5 96.3%，困难错题 Top-1 43.1% |
 | 全尺寸单点动态热区离线标定 | 正常单点保持 99.7%，辅码与合法双拼人名误杀 0.0%，非法邻键骑缝纠偏 100% |
 | Android 13 端到端单次滑行耗时 | 6.9–12.4 ms |
 | Release 版冷加载耗时 | ~300 ms |

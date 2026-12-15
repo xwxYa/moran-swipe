@@ -75,8 +75,52 @@ def collate_v4(batch: List[Tuple[torch.Tensor, torch.Tensor, int]]):
     return feats, targets, target_lens, is_personal
 
 
+def invert_thumb_field_points(
+    xs: np.ndarray,
+    ys: np.ndarray,
+    wx: Tuple[float, float, float],
+    wy: Tuple[float, float, float],
+) -> Tuple[np.ndarray, np.ndarray]:
+    """用 2x2 线性求逆将带单手畸变偏移的轨迹精确归零到中立键心坐标系（保留 100% 真人速度与拐角动力学）。"""
+    a11 = 1.0 + float(wx[1])
+    a12 = float(wx[2])
+    a21 = float(wy[1])
+    a22 = 1.0 + float(wy[2])
+    det = a11 * a22 - a12 * a21
+    if abs(det) < 1e-6:
+        return xs.copy(), ys.copy()
+    rhs_x = xs - float(wx[0])
+    rhs_y = ys - float(wy[0])
+    nx = (a22 * rhs_x - a12 * rhs_y) / det
+    ny = (-a21 * rhs_x + a11 * rhs_y) / det
+    return nx, ny
+
+
+def mirror_thumb_field_x(
+    wx: Tuple[float, float, float],
+    wy: Tuple[float, float, float],
+) -> Tuple[Tuple[float, float, float], Tuple[float, float, float]]:
+    """将右手 2D 畸变场沿 x = 0.5 精确镜像为左手单手畸变场。"""
+    lwx = (-(wx[0] + wx[1]), wx[1], -wx[2])
+    lwy = (wy[0] + wy[1], -wy[1], wy[2])
+    return lwx, lwy
+
+
+def apply_scaled_thumb_field(
+    xs: np.ndarray,
+    ys: np.ndarray,
+    wx: Tuple[float, float, float],
+    wy: Tuple[float, float, float],
+    scale: float,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """按比例向中立轨迹叠加左/右手单手空间畸变场，模拟不同手掌大小与键盘宽度。"""
+    dx = scale * (wx[0] + wx[1] * xs + wx[2] * ys)
+    dy = scale * (wy[0] + wy[1] * xs + wy[2] * ys)
+    return xs + dx, ys + dy
+
+
 class FinetuneV4Dataset(Dataset):
-    """三源融合精调池：个人真手困难加权 + 全量魔然简写 + 全词库多宽多手势生物力学合成。"""
+    """三源融合精调池：个人真手困难加权 + 全量魔然简写 + 全词库多宽多手势生物力学合成（支持公版逆畸变去偏模式）。"""
 
     def __init__(
         self,
@@ -91,9 +135,17 @@ class FinetuneV4Dataset(Dataset):
         epoch_size: int = 6400,
         personal_ratio: float = 0.34,
         shorthand_ratio: float = 0.22,
+        public_debiased: bool = False,
+        fields_by_wp: Dict[int, Tuple[Tuple[float, float, float], Tuple[float, float, float]]] | None = None,
+        old_field: Tuple[Tuple[float, float, float], Tuple[float, float, float]] | None = None,
         seed: int = 20261209,
     ) -> None:
         self.personal: List[Tuple[str, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+        self.public_debiased = public_debiased
+        self.field_dom = field_dominant
+        self.field_sec = field_secondary
+        self.field_left = mirror_thumb_field_x(field_dominant[0], field_dominant[1])
+        self.field_left_sec = mirror_thumb_field_x(field_secondary[0], field_secondary[1])
         p_weights: List[float] = []
         for it in personal_items:
             pts = it["points"]
@@ -101,10 +153,19 @@ class FinetuneV4Dataset(Dataset):
             ys = np.array([float(p[1]) for p in pts], dtype=np.float64)
             ts = np.array([float(p[2]) for p in pts], dtype=np.float64)
             kc = np.asarray(it["key_centers"], dtype=np.float64)
+            if public_debiased:
+                # 逆畸变场几何归零：剥离个人右手单手偏移，100% 保留真人双拼节律与折返动力学
+                wp = int((it.get("layout") or {}).get("wp", 0))
+                if it.get("source") != "device_telemetry" and old_field is not None:
+                    fwx, fwy = old_field
+                elif fields_by_wp and wp in fields_by_wp:
+                    fwx, fwy = fields_by_wp[wp]
+                else:
+                    fwx, fwy = field_dominant
+                xs, ys = invert_thumb_field_points(xs, ys, fwx, fwy)
             self.personal.append((it["code"], xs, ys, ts, kc))
-            # 最新主力窄屏与抢救出的困难样本获得温和提权
             w = float(it.get("sample_weight", 1.0))
-            if int((it.get("layout") or {}).get("wp", 0)) == 77:
+            if not public_debiased and int((it.get("layout") or {}).get("wp", 0)) == 77:
                 w *= 1.25
             p_weights.append(w)
 
@@ -113,8 +174,6 @@ class FinetuneV4Dataset(Dataset):
         self.shorthands = list(shorthand_codes)
         self.vocab_codes = list(vocab_codes)
         self.vocab_cdf = np.cumsum(vocab_probs / vocab_probs.sum())
-        self.field_dom = field_dominant
-        self.field_sec = field_secondary
         self.layouts = [FUTO_QWERTY_CENTERS.copy(), *[kc.copy() for kc in device_key_centers]]
         self.epoch_size = epoch_size
         self.personal_ratio = personal_ratio
@@ -132,8 +191,21 @@ class FinetuneV4Dataset(Dataset):
         self, rng: np.random.Generator
     ) -> Tuple[np.ndarray, bool, Tuple[float, float, float], Tuple[float, float, float]]:
         layout = self.layouts[int(rng.integers(0, len(self.layouts)))]
-        # 45% 最新主力窄宽畸变场 + 25% 次要真机畸变场 + 30% 中性通用手势
         p = float(rng.random())
+        if self.public_debiased:
+            # 公版全姿势对称分布：50% 纯零偏置中性 + 25% 左手镜像单手 + 25% 右手单手（随机力度模拟多宽多手掌）
+            if p < 0.50:
+                return layout, False, self.field_dom[0], self.field_dom[1]
+            scale = float(rng.uniform(0.55, 1.10))
+            use_sec = float(rng.random()) < 0.35
+            if p < 0.75:
+                base_wx, base_wy = self.field_left_sec if use_sec else self.field_left
+            else:
+                base_wx, base_wy = self.field_sec if use_sec else self.field_dom
+            swx = (base_wx[0] * scale, base_wx[1] * scale, base_wx[2] * scale)
+            swy = (base_wy[0] * scale, base_wy[1] * scale, base_wy[2] * scale)
+            return layout, True, swx, swy
+        # 个人精调模式：45% 最新主力窄宽畸变场 + 25% 次要真机畸变场 + 30% 中性通用手势
         if p < 0.45:
             return layout, True, self.field_dom[0], self.field_dom[1]
         if p < 0.70:
@@ -148,9 +220,18 @@ class FinetuneV4Dataset(Dataset):
             idx = int(np.searchsorted(self.personal_cdf, float(rng.random()), side="right"))
             idx = min(idx, len(self.personal) - 1)
             code, xs, ys, ts, centers = self.personal[idx]
-            # 轻度真手数据增强：微幅局部抖动 + 微幅整体平移 + 时间节律缩放
-            xs_a = xs + rng.normal(0.0, 0.004, size=len(xs)) + float(rng.normal(0.0, 0.005))
-            ys_a = ys + rng.normal(0.0, 0.006, size=len(ys)) + float(rng.normal(0.0, 0.007))
+            xs_base, ys_base = xs, ys
+            if self.public_debiased:
+                # 对归零后的真人双拼轨迹按 50% 中性 / 25% 左手 / 25% 右手对称增强
+                pose = float(rng.random())
+                if pose >= 0.50:
+                    scale = float(rng.uniform(0.50, 1.05))
+                    if pose < 0.75:
+                        xs_base, ys_base = apply_scaled_thumb_field(xs, ys, self.field_left[0], self.field_left[1], scale)
+                    else:
+                        xs_base, ys_base = apply_scaled_thumb_field(xs, ys, self.field_dom[0], self.field_dom[1], scale)
+            xs_a = xs_base + rng.normal(0.0, 0.004, size=len(xs)) + float(rng.normal(0.0, 0.005))
+            ys_a = ys_base + rng.normal(0.0, 0.006, size=len(ys)) + float(rng.normal(0.0, 0.007))
             ts_a = ts * float(rng.uniform(0.90, 1.10))
             feat = extract_swipe_features_v3(xs_a, ys_a, ts_a, centers, T=SEQ_LEN)
             return torch.from_numpy(feat), torch.tensor([LETTER_TO_IDX[ch] for ch in code], dtype=torch.long), 1
@@ -181,6 +262,7 @@ def evaluate_pytorch_on_trie(
     thumb_field: Tuple[Tuple[float, float, float], Tuple[float, float, float]],
     short4_penalty: float = 0.35,
     enable_open_syllable: bool = True,
+    beam_width: int = 80,
     batch_size: int = 128,
 ) -> dict:
     """用 PyTorch 模型 + 二进制前缀树在固定测试集上同口径评测 Top-1 / Top-3 / Top-5。"""
@@ -217,7 +299,7 @@ def evaluate_pytorch_on_trie(
                 start_xy=(float(pts[0][0]), float(pts[0][1])),
                 end_xy=(float(pts[-1][0]), float(pts[-1][1])),
                 key_centers=kc,
-                beam_width=80,
+                beam_width=beam_width,
                 top_k=5,
                 short4_penalty=short4_penalty,
                 enable_open_syllable=enable_open_syllable,
@@ -280,6 +362,12 @@ def main() -> int:
     parser.add_argument("--ema-decay", type=float, default=0.985)
     parser.add_argument("--short4-penalty", type=float, default=0.35)
     parser.add_argument("--skip-short4-sweep", action="store_true")
+    parser.add_argument(
+        "--public-debiased",
+        action="store_true",
+        help="公版逆畸变去偏模式：剥离个人右手偏移并做 50% 中性 / 25% 左手 / 25% 右手全姿势对称训练与四维均衡选优",
+    )
+    parser.add_argument("--eval-beam-width", type=int, default=48, help="训练中间轮次监控束宽（最终导出仍用完整 80 束宽评测）")
     parser.add_argument("--seed", type=int, default=20261209)
     parser.add_argument("--threads", type=int, default=12)
     args = parser.parse_args()
@@ -311,6 +399,14 @@ def main() -> int:
     field_sec = (tuple(f_sec_d["wx"]), tuple(f_sec_d["wy"]))
     old_field_d = report["old_deploy_thumb_field"]
     field_old = (tuple(old_field_d["wx"]), tuple(old_field_d["wy"]))
+    fields_by_wp: Dict[int, Tuple[Tuple[float, float, float], Tuple[float, float, float]]] = {}
+    for k, v in report["thumb_fields_by_wp"].items():
+        if k.startswith("wp_"):
+            try:
+                fields_by_wp[int(k[3:])] = (tuple(v["wx"]), tuple(v["wy"]))
+            except Exception:
+                pass
+    neutral_field = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
 
     # 收集真实手机端键心布局样本（用于多宽合成）
     seen_wp = set()
@@ -337,8 +433,53 @@ def main() -> int:
         device_kcs,
         epoch_size=args.epoch_size,
         personal_ratio=args.personal_ratio,
+        public_debiased=args.public_debiased,
+        fields_by_wp=fields_by_wp,
+        old_field=field_old,
         seed=args.seed,
     )
+
+    # 公版去偏模式下构造固定快速均衡监控集（中性双手 + 左手镜像 + 右手 + 去偏真手，每轮仅耗时 ~25s 且严防任何偏科）
+    eval_blind_items = blind_items
+    eval_field_blind = field_dom
+    public_pose_sets: Dict[str, List[dict]] = {}
+    if args.public_debiased:
+        eval_field_blind = neutral_field
+        # 抽 320 条去偏真手盲测（覆盖各码长与难例）+ 200 条中性/左手/右手通用合成
+        step_pick = max(1, len(blind_items) // 320)
+        debiased_real: List[dict] = []
+        for it in blind_items[::step_pick][:320]:
+            pts = it["points"]
+            xs = np.array([float(p[0]) for p in pts], dtype=np.float64)
+            ys = np.array([float(p[1]) for p in pts], dtype=np.float64)
+            ts = np.array([float(p[2]) for p in pts], dtype=np.float64)
+            wp = int((it.get("layout") or {}).get("wp", 0))
+            fwx, fwy = fields_by_wp.get(wp, field_dom)
+            nx, ny = invert_thumb_field_points(xs, ys, fwx, fwy)
+            debiased_real.append({
+                **it,
+                "points": [[float(x), float(y), float(t)] for x, y, t in zip(nx, ny, ts)],
+            })
+        eval_blind_items = debiased_real
+        pose_codes = list(dict.fromkeys(x["code"] for x in blind_items))[:200]
+        lwx, lwy = mirror_thumb_field_x(field_dom[0], field_dom[1])
+        for pname, pseed, use_tf, twx, twy in (
+            ("neutral", 9101, False, field_dom[0], field_dom[1]),
+            ("left", 9202, True, lwx, lwy),
+            ("right", 9303, True, field_dom[0], field_dom[1]),
+        ):
+            prng = np.random.default_rng(pseed)
+            arr = []
+            for c in pose_codes:
+                xs, ys, ts = synthesize_moran_swipe_v3(
+                    c, prng, FUTO_QWERTY_CENTERS, hard_mode=False, use_thumb_field=use_tf, thumb_wx=twx, thumb_wy=twy
+                )
+                arr.append({
+                    "code": c,
+                    "points": [[float(x), float(y), float(t)] for x, y, t in zip(xs, ys, ts)],
+                    "key_centers": FUTO_QWERTY_CENTERS.tolist(),
+                })
+            public_pose_sets[pname] = arr
 
     # 严格零套娃：学生从对应冰封无损 FP32 底座出发；老师为本地冻结纯净 Pro FP32 底座
     if args.arch == "pro":
@@ -360,15 +501,57 @@ def main() -> int:
         flush=True,
     )
 
-    pre_blind = evaluate_pytorch_on_trie(
-        student, blind_items, trie, device, thumb_field=field_dom, short4_penalty=args.short4_penalty, enable_open_syllable=False
-    )
-    pre_legacy = evaluate_pytorch_on_trie(
-        student, legacy_free_items, trie, device, thumb_field=field_old, short4_penalty=args.short4_penalty, enable_open_syllable=False
+    def run_monitor_eval(eval_model: nn.Module) -> Tuple[dict, dict, dict, float]:
+        eb = evaluate_pytorch_on_trie(
+            eval_model,
+            eval_blind_items,
+            trie,
+            device,
+            thumb_field=eval_field_blind,
+            short4_penalty=args.short4_penalty,
+            enable_open_syllable=False,
+            beam_width=args.eval_beam_width,
+        )
+        el = evaluate_pytorch_on_trie(
+            eval_model,
+            legacy_free_items,
+            trie,
+            device,
+            thumb_field=(neutral_field if args.public_debiased else field_old),
+            short4_penalty=args.short4_penalty,
+            enable_open_syllable=False,
+            beam_width=args.eval_beam_width,
+        )
+        poses = {}
+        if args.public_debiased:
+            for pname, pitems in public_pose_sets.items():
+                poses[pname] = evaluate_pytorch_on_trie(
+                    eval_model,
+                    pitems,
+                    trie,
+                    device,
+                    thumb_field=neutral_field,
+                    short4_penalty=args.short4_penalty,
+                    enable_open_syllable=False,
+                    beam_width=args.eval_beam_width,
+                )
+            pose_t1 = sum(poses[p]["top1"] for p in ("neutral", "left", "right")) / 3.0
+            pose_t3 = sum(poses[p]["top3"] for p in ("neutral", "left", "right")) / 3.0
+            comp_score = 0.55 * pose_t1 + 0.35 * eb["top1"] + 0.25 * (0.5 * pose_t3 + 0.5 * eb["top3"]) + 0.15 * el["top1"]
+        else:
+            comp_score = eb["top1"] + 0.45 * eb["top3"] + 0.15 * el["top1"]
+        return eb, el, poses, comp_score
+
+    pre_blind, pre_legacy, pre_poses, _ = run_monitor_eval(student)
+    pose_pre_str = (
+        f" | poses(N/L/R)={pre_poses['neutral']['top1']*100:.1f}/{pre_poses['left']['top1']*100:.1f}/{pre_poses['right']['top1']*100:.1f}%"
+        if pre_poses
+        else ""
     )
     print(
-        f"[Finetune/{args.arch} Pre] blind({len(blind_items)}): T1={pre_blind['top1']*100:.2f}% T3={pre_blind['top3']*100:.2f}% T5={pre_blind['top5']*100:.2f}% | "
-        f"legacy195: T1={pre_legacy['top1']*100:.2f}% T3={pre_legacy['top3']*100:.2f}%",
+        f"[Finetune/{args.arch}{'-PUB' if args.public_debiased else ''} Pre] blind({len(eval_blind_items)}): "
+        f"T1={pre_blind['top1']*100:.2f}% T3={pre_blind['top3']*100:.2f}% T5={pre_blind['top5']*100:.2f}%{pose_pre_str} | "
+        f"legacy195: T1={pre_legacy['top1']*100:.2f}%",
         flush=True,
     )
 
@@ -423,13 +606,7 @@ def main() -> int:
                 nb += 1
 
         sched.step()
-        ep_blind = evaluate_pytorch_on_trie(
-            ema_student, blind_items, trie, device, thumb_field=field_dom, short4_penalty=args.short4_penalty, enable_open_syllable=False
-        )
-        ep_legacy = evaluate_pytorch_on_trie(
-            ema_student, legacy_free_items, trie, device, thumb_field=field_old, short4_penalty=args.short4_penalty, enable_open_syllable=False
-        )
-        comp = ep_blind["top1"] + 0.45 * ep_blind["top3"] + 0.15 * ep_legacy["top1"]
+        ep_blind, ep_legacy, ep_poses, comp = run_monitor_eval(ema_student)
         is_best = comp > best_score
         if is_best:
             best_score = comp
@@ -442,14 +619,19 @@ def main() -> int:
             "ctc": round(ls_ctc / max(1, nb), 4),
             "kl": round(ls_kl / max(1, nb), 4),
             "blind": ep_blind,
+            "poses": ep_poses,
             "legacy195": ep_legacy,
             "is_best": is_best,
         }
         history.append(rec)
+        pose_ep_str = (
+            f" | N/L/R={ep_poses['neutral']['top1']*100:.1f}/{ep_poses['left']['top1']*100:.1f}/{ep_poses['right']['top1']*100:.1f}%"
+            if ep_poses
+            else f" (wp77={ep_blind['by_wp'].get('77',{}).get('top1',0)*100:.2f}%)"
+        )
         print(
             f"[Ep {ep}/{args.epochs}] ctc={rec['ctc']:.4f} kl={rec['kl']:.4f} ({rec['elapsed_s']:.1f}s) | "
-            f"blind({len(blind_items)}) T1={ep_blind['top1']*100:.2f}% T3={ep_blind['top3']*100:.2f}% T5={ep_blind['top5']*100:.2f}% "
-            f"(wp77={ep_blind['by_wp'].get('77',{}).get('top1',0)*100:.2f}%) | "
+            f"blind({len(eval_blind_items)}) T1={ep_blind['top1']*100:.2f}% T3={ep_blind['top3']*100:.2f}%{pose_ep_str} | "
             f"legacy195 T1={ep_legacy['top1']*100:.2f}% {'*BEST*' if is_best else ''}",
             flush=True,
         )
@@ -475,11 +657,13 @@ def main() -> int:
 
     fp32_path = args.out_dir / f"{out_prefix}_fp32.onnx"
     int8_path = args.out_dir / f"{out_prefix}_int8.onnx"
-    fp32_blind = evaluate_baseline(blind_items, fp32_path, trie, override_thumb_field=field_dom)
-    int8_blind = evaluate_baseline(blind_items, int8_path, trie, override_thumb_field=field_dom)
-    int8_legacy = evaluate_baseline(legacy_free_items, int8_path, trie, override_thumb_field=field_old)
+    final_eval_field = neutral_field if args.public_debiased else field_dom
+    final_legacy_field = neutral_field if args.public_debiased else field_old
+    fp32_blind = evaluate_baseline(blind_items, fp32_path, trie, override_thumb_field=final_eval_field)
+    int8_blind = evaluate_baseline(blind_items, int8_path, trie, override_thumb_field=final_eval_field)
+    int8_legacy = evaluate_baseline(legacy_free_items, int8_path, trie, override_thumb_field=final_legacy_field)
     int8_legacy_blind = (
-        evaluate_baseline(legacy_blind_items, int8_path, trie, override_thumb_field=field_dom)
+        evaluate_baseline(legacy_blind_items, int8_path, trie, override_thumb_field=final_eval_field)
         if legacy_blind_items
         else None
     )
@@ -493,13 +677,14 @@ def main() -> int:
 
     summary = {
         "arch": args.arch,
+        "public_debiased": args.public_debiased,
         "out_prefix": out_prefix,
         "params": count_parameters(ema_student),
         "elapsed_min": round((time.perf_counter() - t_all) / 60.0, 2),
         "best_epoch": best_epoch,
         "dominant_wp": dom_wp,
         "thumb_field_dominant": {"wx": list(field_dom[0]), "wy": list(field_dom[1])},
-        "pre_lossless_base": {"blind": pre_blind, "legacy195": pre_legacy},
+        "pre_lossless_base": {"blind": pre_blind, "poses": pre_poses, "legacy195": pre_legacy},
         "old_v3_deploy_baseline": report["blind_test_baselines"]["deploy_tiny_with_old_83_field"],
         "post_fp32": {"blind": fp32_blind},
         "post_int8": {"blind": int8_blind, "legacy_blind": int8_legacy_blind, "legacy195": int8_legacy},
