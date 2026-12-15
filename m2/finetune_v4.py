@@ -179,7 +179,8 @@ def evaluate_pytorch_on_trie(
     device: torch.device,
     *,
     thumb_field: Tuple[Tuple[float, float, float], Tuple[float, float, float]],
-    short4_penalty: float = 0.55,
+    short4_penalty: float = 0.35,
+    enable_open_syllable: bool = True,
     batch_size: int = 128,
 ) -> dict:
     """用 PyTorch 模型 + 二进制前缀树在固定测试集上同口径评测 Top-1 / Top-3 / Top-5。"""
@@ -219,6 +220,7 @@ def evaluate_pytorch_on_trie(
                 beam_width=80,
                 top_k=5,
                 short4_penalty=short4_penalty,
+                enable_open_syllable=enable_open_syllable,
             )
             codes = [c["code"] for c in cands]
             gt = s["code"]
@@ -261,30 +263,44 @@ def main() -> int:
     parser.add_argument("--cleaned-dir", type=pathlib.Path, default=ROOT_DIR / "data" / "recordings" / "cleaned_v4")
     parser.add_argument("--upstream", type=pathlib.Path, default=ROOT_DIR / "data" / "upstream")
     parser.add_argument("--trie", type=pathlib.Path, default=ROOT_DIR / "m3" / "assets" / "moran_trie.bin")
+    parser.add_argument("--arch", choices=("tiny", "pro"), default="tiny", help="学生模型架构：tiny (531K) 或 pro (2.73M)")
     parser.add_argument("--tiny-base-onnx", type=pathlib.Path, default=ROOT_DIR / "models" / "v3" / "moran_v3_tiny_fp32.onnx")
     parser.add_argument("--pro-base-onnx", type=pathlib.Path, default=ROOT_DIR / "models" / "v3" / "moran_v3_pro_fp32.onnx")
     parser.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "models" / "v4")
+    parser.add_argument("--out-prefix", type=str, default=None, help="导出文件前缀，默认随架构与目录自动命名")
+    parser.add_argument("--legacy-blind", type=pathlib.Path, default=None, help="可选：额外同口径监控旧盲测集（如 v4 224 条）")
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--epoch-size", type=int, default=6400)
     parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--personal-ratio", type=float, default=0.34)
+    parser.add_argument("--personal-ctc-weight", type=float, default=0.90)
+    parser.add_argument("--personal-kl-weight", type=float, default=0.65)
     parser.add_argument("--lr", type=float, default=3.0e-4)
+    parser.add_argument("--weight-decay", type=float, default=1e-2)
+    parser.add_argument("--ema-decay", type=float, default=0.985)
+    parser.add_argument("--short4-penalty", type=float, default=0.35)
+    parser.add_argument("--skip-short4-sweep", action="store_true")
+    parser.add_argument("--seed", type=int, default=20261209)
     parser.add_argument("--threads", type=int, default=12)
     args = parser.parse_args()
 
+    out_prefix = args.out_prefix or f"moran_v4_{args.arch}_deploy"
+
     t_all = time.perf_counter()
-    random.seed(20261209)
-    np.random.seed(20261209)
-    torch.manual_seed(20261209)
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
     if not torch.cuda.is_available() and args.threads > 0:
         torch.set_num_threads(args.threads)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    print(f"[FinetuneV4] Device={device}, threads={torch.get_num_threads()}", flush=True)
+    print(f"[Finetune/{args.arch}] Device={device}, threads={torch.get_num_threads()}, prefix={out_prefix}", flush=True)
 
     report = json.loads((args.cleaned_dir / "clean_report_v4.json").read_text(encoding="utf-8"))
     train_items = load_jsonl(args.cleaned_dir / "personal_train_v4.jsonl")
     blind_items = load_jsonl(args.cleaned_dir / "personal_blind_test_v4.jsonl")
+    legacy_blind_items = load_jsonl(args.legacy_blind) if (args.legacy_blind and args.legacy_blind.is_file()) else []
     legacy_free_items = [it for it in train_items if it.get("source") == "legacy_web_free"]
 
     dom_wp = int(report["dominant_wp"])
@@ -320,12 +336,17 @@ def main() -> int:
         field_sec,
         device_kcs,
         epoch_size=args.epoch_size,
-        seed=20261209,
+        personal_ratio=args.personal_ratio,
+        seed=args.seed,
     )
 
-    # 严格零套娃：学生从纯净无损 Tiny FP32 底座出发；老师为本地冻结纯净 Pro FP32 底座
-    student = build_v3_tiny_student().to(device)
-    load_state_from_fp32_onnx(student, args.tiny_base_onnx)
+    # 严格零套娃：学生从对应冰封无损 FP32 底座出发；老师为本地冻结纯净 Pro FP32 底座
+    if args.arch == "pro":
+        student = build_v3_pro_student().to(device)
+        load_state_from_fp32_onnx(student, args.pro_base_onnx)
+    else:
+        student = build_v3_tiny_student().to(device)
+        load_state_from_fp32_onnx(student, args.tiny_base_onnx)
     ema_student = copy.deepcopy(student).to(device).eval()
 
     teacher = build_v3_pro_student().to(device)
@@ -334,21 +355,26 @@ def main() -> int:
     for p in teacher.parameters():
         p.requires_grad_(False)
     print(
-        f"[FinetuneV4] Loaded lossless student ({count_parameters(student):,}) + frozen teacher ({count_parameters(teacher):,})",
+        f"[Finetune/{args.arch}] Loaded lossless student ({count_parameters(student):,}) + frozen teacher ({count_parameters(teacher):,}) | "
+        f"train={len(train_items)}, blind={len(blind_items)}, legacy_blind={len(legacy_blind_items)}",
         flush=True,
     )
 
-    pre_blind = evaluate_pytorch_on_trie(student, blind_items, trie, device, thumb_field=field_dom)
-    pre_legacy = evaluate_pytorch_on_trie(student, legacy_free_items, trie, device, thumb_field=field_old)
+    pre_blind = evaluate_pytorch_on_trie(
+        student, blind_items, trie, device, thumb_field=field_dom, short4_penalty=args.short4_penalty, enable_open_syllable=False
+    )
+    pre_legacy = evaluate_pytorch_on_trie(
+        student, legacy_free_items, trie, device, thumb_field=field_old, short4_penalty=args.short4_penalty, enable_open_syllable=False
+    )
     print(
-        f"[FinetuneV4 Pre] blind224: T1={pre_blind['top1']*100:.2f}% T3={pre_blind['top3']*100:.2f}% T5={pre_blind['top5']*100:.2f}% | "
+        f"[Finetune/{args.arch} Pre] blind({len(blind_items)}): T1={pre_blind['top1']*100:.2f}% T3={pre_blind['top3']*100:.2f}% T5={pre_blind['top5']*100:.2f}% | "
         f"legacy195: T1={pre_legacy['top1']*100:.2f}% T3={pre_legacy['top3']*100:.2f}%",
         flush=True,
     )
 
     criterion = nn.CTCLoss(blank=BLANK_IDX, reduction="none", zero_infinity=True)
-    opt = torch.optim.AdamW(student.parameters(), lr=args.lr, weight_decay=1e-2)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs, eta_min=2.5e-5)
+    opt = torch.optim.AdamW(student.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs, eta_min=max(1.5e-5, args.lr * 0.08))
     tau = 1.6
 
     best_score = -1.0
@@ -383,22 +409,26 @@ def main() -> int:
             kl_vec = (t_soft * (t_log_soft - s_log_soft)).sum(dim=-1).mean(dim=-1) * (tau * tau)
 
             # 真手样本允许更强拟合，合成回放由 2.73M 纯净老师强力锚定防遗忘
-            w_ctc = torch.where(is_personal, 0.90, 0.55)
-            w_kl = torch.where(is_personal, 0.65, 1.45)
+            w_ctc = torch.where(is_personal, float(args.personal_ctc_weight), 0.55)
+            w_kl = torch.where(is_personal, float(args.personal_kl_weight), 1.45)
             loss = (w_ctc * ctc_vec + w_kl * kl_vec).mean()
 
             if torch.isfinite(loss):
                 loss.backward()
                 nn.utils.clip_grad_norm_(student.parameters(), 1.5)
                 opt.step()
-                update_ema(ema_student, student, decay=0.985)
+                update_ema(ema_student, student, decay=args.ema_decay)
                 ls_ctc += float(ctc_vec.mean().item())
                 ls_kl += float(kl_vec.mean().item())
                 nb += 1
 
         sched.step()
-        ep_blind = evaluate_pytorch_on_trie(ema_student, blind_items, trie, device, thumb_field=field_dom)
-        ep_legacy = evaluate_pytorch_on_trie(ema_student, legacy_free_items, trie, device, thumb_field=field_old)
+        ep_blind = evaluate_pytorch_on_trie(
+            ema_student, blind_items, trie, device, thumb_field=field_dom, short4_penalty=args.short4_penalty, enable_open_syllable=False
+        )
+        ep_legacy = evaluate_pytorch_on_trie(
+            ema_student, legacy_free_items, trie, device, thumb_field=field_old, short4_penalty=args.short4_penalty, enable_open_syllable=False
+        )
         comp = ep_blind["top1"] + 0.45 * ep_blind["top3"] + 0.15 * ep_legacy["top1"]
         is_best = comp > best_score
         if is_best:
@@ -411,14 +441,14 @@ def main() -> int:
             "elapsed_s": round(time.perf_counter() - t_ep, 1),
             "ctc": round(ls_ctc / max(1, nb), 4),
             "kl": round(ls_kl / max(1, nb), 4),
-            "blind224": ep_blind,
+            "blind": ep_blind,
             "legacy195": ep_legacy,
             "is_best": is_best,
         }
         history.append(rec)
         print(
             f"[Ep {ep}/{args.epochs}] ctc={rec['ctc']:.4f} kl={rec['kl']:.4f} ({rec['elapsed_s']:.1f}s) | "
-            f"blind224 T1={ep_blind['top1']*100:.2f}% T3={ep_blind['top3']*100:.2f}% T5={ep_blind['top5']*100:.2f}% "
+            f"blind({len(blind_items)}) T1={ep_blind['top1']*100:.2f}% T3={ep_blind['top3']*100:.2f}% T5={ep_blind['top5']*100:.2f}% "
             f"(wp77={ep_blind['by_wp'].get('77',{}).get('top1',0)*100:.2f}%) | "
             f"legacy195 T1={ep_legacy['top1']*100:.2f}% {'*BEST*' if is_best else ''}",
             flush=True,
@@ -438,38 +468,55 @@ def main() -> int:
             T=SEQ_LEN,
         )
     )[None]
-    exports = export_onnx(ema_student, args.out_dir, "moran_v4_tiny_deploy", x_sample)
+    exports = export_onnx(ema_student, args.out_dir, out_prefix, x_sample)
 
-    # 导出 INT8 后立即用 INT8 ONNX 同口径实测盲测集 + short4_penalty 扫描
-    import onnxruntime as ort
+    # 导出 FP32 & INT8 后立即用线上完整口径 (enable_open_syllable=True) 实测盲测集
     from clean_telemetry_v4 import evaluate_baseline
 
-    int8_path = args.out_dir / "moran_v4_tiny_deploy_int8.onnx"
+    fp32_path = args.out_dir / f"{out_prefix}_fp32.onnx"
+    int8_path = args.out_dir / f"{out_prefix}_int8.onnx"
+    fp32_blind = evaluate_baseline(blind_items, fp32_path, trie, override_thumb_field=field_dom)
     int8_blind = evaluate_baseline(blind_items, int8_path, trie, override_thumb_field=field_dom)
     int8_legacy = evaluate_baseline(legacy_free_items, int8_path, trie, override_thumb_field=field_old)
+    int8_legacy_blind = (
+        evaluate_baseline(legacy_blind_items, int8_path, trie, override_thumb_field=field_dom)
+        if legacy_blind_items
+        else None
+    )
 
     short4_sweep = {}
-    for pen in (0.55, 0.45, 0.35, 0.28):
-        short4_sweep[f"pen_{pen:.2f}"] = evaluate_pytorch_on_trie(
-            ema_student, blind_items, trie, device, thumb_field=field_dom, short4_penalty=pen
-        )
+    if not args.skip_short4_sweep:
+        for pen in (0.55, 0.45, 0.35, 0.28):
+            short4_sweep[f"pen_{pen:.2f}"] = evaluate_pytorch_on_trie(
+                ema_student, blind_items, trie, device, thumb_field=field_dom, short4_penalty=pen
+            )
 
     summary = {
+        "arch": args.arch,
+        "out_prefix": out_prefix,
+        "params": count_parameters(ema_student),
         "elapsed_min": round((time.perf_counter() - t_all) / 60.0, 2),
         "best_epoch": best_epoch,
         "dominant_wp": dom_wp,
         "thumb_field_dominant": {"wx": list(field_dom[0]), "wy": list(field_dom[1])},
-        "pre_lossless_base": {"blind224": pre_blind, "legacy195": pre_legacy},
+        "pre_lossless_base": {"blind": pre_blind, "legacy195": pre_legacy},
         "old_v3_deploy_baseline": report["blind_test_baselines"]["deploy_tiny_with_old_83_field"],
-        "post_v4_int8": {"blind224": int8_blind, "legacy195": int8_legacy},
+        "post_fp32": {"blind": fp32_blind},
+        "post_int8": {"blind": int8_blind, "legacy_blind": int8_legacy_blind, "legacy195": int8_legacy},
         "short4_penalty_sweep": short4_sweep,
         "exports": exports,
         "history": history,
     }
-    (args.out_dir / "finetune_v4_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    summary_name = f"finetune_{out_prefix}_summary.json"
+    (args.out_dir / summary_name).write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    extra_done = (
+        f" | INT8 oldBlind({len(legacy_blind_items)}): T1={int8_legacy_blind['top1']*100:.2f}% T3={int8_legacy_blind['top3']*100:.2f}%"
+        if int8_legacy_blind
+        else ""
+    )
     print(
-        f"\n[FinetuneV4 DONE in {summary['elapsed_min']:.1f} min] Best Ep={best_epoch} | "
-        f"INT8 blind224: T1={int8_blind['top1']*100:.2f}% T3={int8_blind['top3']*100:.2f}% T5={int8_blind['top5']*100:.2f}% | "
+        f"\n[Finetune/{args.arch} DONE in {summary['elapsed_min']:.1f} min] Best Ep={best_epoch} | "
+        f"INT8 blind({len(blind_items)}): T1={int8_blind['top1']*100:.2f}% T3={int8_blind['top3']*100:.2f}% T5={int8_blind['top5']*100:.2f}%{extra_done} | "
         f"INT8 legacy195: T1={int8_legacy['top1']*100:.2f}% T3={int8_legacy['top3']*100:.2f}%",
         flush=True,
     )

@@ -30,22 +30,23 @@
 
 在「虚拟键盘 → 本地滑行与点按训练采样」手动开启，默认关闭，完全离线且零网络权限，仅写入手机应用私有目录；遇密码框或英文模式自动停录，关闭立即清空内存挂起态，设置页支持一键清空本地采样文件，目录满 50 MB 按天清理旧文件。只记录未偏置的归一化坐标、键盘尺寸与编码反馈（直接采用、胶囊换码、退格重划、单点落点偏移与吸附反悔）。
 
-日常攒到约 5 MB 即可首次微调，15–25 MB 提升更明显。脚本每次合并全部历史洗净数据，从原始无损底座重训并以 20% 固定盲测集把关；轻量版在桌面 CPU 12 线程下约 12 分钟完成。
+日常攒到约 5 MB 即可首次微调轻量版，15–25 MB 适合重训 2.73M 高配版。脚本每次合并全部历史洗净数据，从原始无损底座重训并以固定盲测集把关；桌面 CPU 12 线程下轻量版约 12–40 分钟、高配版约 50 分钟。
 
 ```bash
 # 1. 拉取采样数据
 adb pull /sdcard/Android/data/org.fcitx.fcitx5.android.moran/files/moran-swipe/telemetry/ data/recordings/telemetry_device/
 
-# 2. 离线清洗并切分 20% 盲测集
+# 2. 离线清洗并切分 20% 盲测集（可加 --pin-blind-from 固定跨代盲测会话组）
 python m2/clean_telemetry_v4.py
 python -m unittest discover -s m2 -p "test_*.py" -v
 
-# 3. 从无损底座重训个人模型
-python m2/finetune_v4.py --epochs 8 --epoch-size 6400 --batch-size 64 --threads 12
+# 3. 从无损底座重训个人模型（--arch 可选 tiny 或 pro）
+python m2/finetune_v4.py --arch tiny --epochs 8 --epoch-size 6400 --batch-size 64 --threads 12
+python m2/finetune_v4.py --arch pro --epochs 10 --epoch-size 9600 --batch-size 64 --personal-ratio 0.40 --personal-ctc-weight 1.05 --personal-kl-weight 0.35 --lr 2e-4 --threads 12
 
 # 4. 重编个人前缀树并热推到手机
-python m3/build_trie_v3.py --upstream <your-rime-data-dir> --summary models/v4/finetune_v4_summary.json
-python m3/sync_moran_rime_to_device.py --assets-only --model models/v4/moran_v4_tiny_deploy_int8.onnx --trie m3/assets/moran_trie.bin
+python m3/build_trie_v3.py --upstream <your-rime-data-dir> --summary models/v4/finetune_moran_v4_pro_deploy_summary.json
+python m3/sync_moran_rime_to_device.py --assets-only --model models/v4/moran_v4_pro_deploy_int8.onnx --trie m3/assets/moran_trie.bin
 
 # 5. 单点动态热区离线标定压测
 python m3/calibrate_tap_heatmap.py
@@ -84,7 +85,7 @@ python m3/sync_moran_rime_to_device.py --rime-src <your-rime-data-dir>
 | 模型体积 | 0.70 MB（轻量版）/ 2.90 MB（高配版） |
 | 前缀树词库覆盖 | 27.6 万编码（含全量两字词与 412 个动态合法双拼音节） |
 | 224 条实机盲测双轨无伤验证 | 开启开放双拼后库内词 Top-1 75.00% 零掉分、Top-5 94.64% |
-| 77% 单手窄屏二轮精调（224 条盲测） | Top-1 63.4% → 73.2%，Top-3 90.2% / Top-5 94.6% |
+| 77% 单手窄屏 2.73M 高配精调（1,063 条盲测） | Top-1 70.7% → 80.1%，Top-3 93.3% / Top-5 96.3%，困难错题 Top-1 43.1% |
 | 全尺寸单点动态热区离线标定 | 正常单点保持 99.7%，辅码与合法双拼人名误杀 0.0%，非法邻键骑缝纠偏 100% |
 | Android 13 端到端单次滑行耗时 | 6.9–12.4 ms |
 | Release 版冷加载耗时 | ~300 ms |

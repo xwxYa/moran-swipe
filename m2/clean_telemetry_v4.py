@@ -180,7 +180,17 @@ def is_valid_code(code: Optional[str], trie: BinaryMoranTrieDecoder) -> bool:
         return False
     if not (2 <= len(code) <= 12) or not (code.isascii() and code.isalpha() and code.islower()):
         return False
-    return trie.lookup_code(code) is not None
+    if trie.lookup_code(code) is not None:
+        return True
+    # 放行合法自然码开放双拼音节组合（4~8 键偶数长），由后续几何残差与 7.69M 大老师对齐双重验真
+    if getattr(trie, "num_syllables", 0) > 0 and 4 <= len(code) <= 8 and (len(code) & 1) == 0:
+        for i in range(0, len(code), 2):
+            c1 = LETTER_TO_IDX[code[i]]
+            c2 = LETTER_TO_IDX[code[i + 1]]
+            if c2 not in trie.syl_next[c1]:
+                return False
+        return True
+    return False
 
 
 def batch_run_onnx(
@@ -473,6 +483,7 @@ def run_cleaning_pipeline(
     min_teacher_lp_recover: float = -4.5,
     blind_ratio: float = 0.20,
     seed: int = 20261209,
+    pin_blind_from: Optional[pathlib.Path] = None,
 ) -> dict:
     t0 = time.perf_counter()
     trie = BinaryMoranTrieDecoder(trie_path)
@@ -807,20 +818,36 @@ def run_cleaning_pipeline(
             "wy": [round(v, 6) for v in wy],
         }
 
-    # ---------- 严格按重划会话组切分 20% 固定盲测集（零时间泄露） ----------
+    # ---------- 严格按重划会话组切分 20% 固定盲测集（零时间泄露，可选钉死旧盲测集防跨代泄露） ----------
+    pinned_blind_ts: set[int] = set()
+    if pin_blind_from is not None and pin_blind_from.is_file():
+        for line in pin_blind_from.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                pinned_blind_ts.add(int(json.loads(line)["ts"]))
+            except Exception:
+                pass
+
     groups: Dict[str, List[dict]] = collections.defaultdict(list)
     for item in clean_device_swipes:
         groups[item["group_id"]].append(item)
 
-    # 按 (主力宽度, 确定性哈希) 排序后稳定切出 20%
-    def group_hash(gid: str) -> float:
-        h = hashlib.sha256(f"{seed}:{gid}".encode("utf-8")).digest()
+    # 按组内首条稳定时间戳做确定性哈希（文件追加不漂移）；命中 pinned_blind_ts 的会话组强制归入盲测集
+    def group_hash(g_items: Sequence[dict]) -> float:
+        min_ts = min(int(it["ts"]) for it in g_items)
+        h = hashlib.sha256(f"{seed}:ts_{min_ts}".encode("utf-8")).digest()
         return int.from_bytes(h[:8], "big") / float(1 << 64)
 
     device_train: List[dict] = []
     device_blind: List[dict] = []
-    for gid, g_items in sorted(groups.items(), key=lambda kv: (int((kv[1][0]["layout"] or {}).get("wp", 0)), group_hash(kv[0]))):
-        if group_hash(gid) < blind_ratio:
+    pinned_group_cnt = 0
+    for gid, g_items in sorted(groups.items(), key=lambda kv: (int((kv[1][0]["layout"] or {}).get("wp", 0)), group_hash(kv[1]))):
+        is_pinned = bool(pinned_blind_ts) and any(int(it["ts"]) in pinned_blind_ts for it in g_items)
+        if is_pinned:
+            pinned_group_cnt += 1
+            device_blind.extend(g_items)
+        elif group_hash(g_items) < blind_ratio:
             device_blind.extend(g_items)
         else:
             device_train.extend(g_items)
@@ -880,6 +907,7 @@ def run_cleaning_pipeline(
         "legacy_personal": legacy_audit,
         "splits": {
             "device_clean_total": len(clean_device_swipes),
+            "pinned_blind_groups": pinned_group_cnt,
             "device_train": summarize_split(device_train),
             "device_blind_20pct": summarize_split(device_blind),
             "combined_train_pool": summarize_split(combined_train),
@@ -909,6 +937,12 @@ def main() -> None:
     parser.add_argument("--deploy-tiny-onnx", type=pathlib.Path, default=ROOT_DIR / "models" / "v3" / "moran_v3_tiny_deploy_int8.onnx")
     parser.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "data" / "recordings" / "cleaned_v4")
     parser.add_argument("--blind-ratio", type=float, default=0.20)
+    parser.add_argument(
+        "--pin-blind-from",
+        type=pathlib.Path,
+        default=None,
+        help="可选：将旧盲测集 JSONL 涉及的会话组全部钉死在验证集，确保跨代同口径评测绝对零泄露",
+    )
     args = parser.parse_args()
 
     report = run_cleaning_pipeline(
@@ -919,6 +953,7 @@ def main() -> None:
         deploy_tiny_onnx=args.deploy_tiny_onnx,
         out_dir=args.out_dir,
         blind_ratio=args.blind_ratio,
+        pin_blind_from=args.pin_blind_from,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
