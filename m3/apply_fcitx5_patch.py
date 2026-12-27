@@ -383,6 +383,57 @@ def apply_all(
         )
     )
 
+    # 4.5) values-zh-rTW/strings.xml: 补齐完整繁体中文设置词条（避免繁体系统回退到默认英文）
+    zh_tw_strings = app_res / "values-zh-rTW/strings.xml"
+    if zh_tw_strings.exists():
+        print(
+            patch_once(
+                zh_tw_strings,
+                'name="moran_swipe_enabled"',
+                '    <string name="keyboard_side_padding">鍵盤兩側邊距</string>\n',
+                '    <string name="keyboard_side_padding">鍵盤兩側邊距</string>\n'
+                '    <string name="moran_swipe_enabled">魔然端側神經滑行輸入</string>\n'
+                '    <string name="one_handed_mode">單手鍵盤模式</string>\n'
+                '    <string name="one_handed_off">關閉</string>\n'
+                '    <string name="one_handed_right">右手模式</string>\n'
+                '    <string name="one_handed_left">左手模式</string>\n'
+                '    <string name="one_handed_width_percent">單手鍵盤寬度</string>\n'
+                '    <string name="swipe_trail_style">滑行軌跡風格</string>\n'
+                '    <string name="swipe_trail_theme_ribbon">主題絲帶（跟隨鍵盤強調色）</string>\n'
+                '    <string name="swipe_trail_ink">極簡水墨</string>\n'
+                '    <string name="swipe_trail_aurora">纖細極光</string>\n'
+                '    <string name="swipe_trail_hidden">隱藏軌跡</string>\n'
+                '    <string name="one_handed_horizontal_bias">單手水平偏移</string>\n'
+                '    <string name="one_handed_resize">自由調整鍵盤</string>\n'
+                '    <string name="moran_telemetry_enabled">本機滑行與點按訓練採樣</string>\n'
+                '    <string name="moran_telemetry_enabled_summary">僅存本機應用程式目錄，遇密碼框自動靜音，用於個人模型微調</string>\n'
+                '    <string name="tap_heatmap_mode">動態按鍵熱區強度</string>\n'
+                '    <string name="tap_heatmap_off">關閉</string>\n'
+                '    <string name="tap_heatmap_light">輕</string>\n'
+                '    <string name="tap_heatmap_standard">標準</string>\n'
+                '    <string name="tap_heatmap_strong">強</string>\n'
+                '    <string name="broken_code_mode">智慧斷碼糾錯</string>\n'
+                '    <string name="broken_code_off">關閉</string>\n'
+                '    <string name="broken_code_chip_only">僅膠囊提示</string>\n'
+                '    <string name="broken_code_auto_correct">斷碼自動糾正</string>\n'
+                '    <string name="tap_adaptive_bias_enabled">本機拇指偏置自適應</string>\n'
+                '    <string name="tap_adaptive_bias_summary">純本機按全寬／左手／右手分桶微幅貼合個人按壓偏移</string>\n'
+                '    <string name="tap_adaptive_bias_reset">重設本機拇指偏置</string>\n'
+                '    <string name="tap_adaptive_bias_reset_summary">輕點一次即清零全部本機自學習偏置與個人活詞典並自動歸位</string>\n'
+                '    <string name="tap_debug_overlay_enabled">動態熱區除錯浮層</string>\n'
+                '    <string name="tap_debug_overlay_summary">在鍵盤疊加半透明預測熱區框、真實落點紅點與吸附連線</string>\n'
+                '    <string name="moran_open_syllable_enabled">開放雙拼自由滑行</string>\n'
+                '    <string name="moran_open_syllable_enabled_summary">允許詞庫外新詞、口語多音字與自由短語按合法自然碼音節拼裝出碼</string>\n'
+                '    <string name="moran_telemetry_clear">清空本機採樣檔案</string>\n'
+                '    <string name="moran_telemetry_clear_summary">輕點一次即刪除本機全部 telemetry-*.jsonl 日誌並自動歸位</string>\n'
+                '    <string name="moran_telemetry_cleared_toast">已清空 %d 個本機採樣檔案</string>\n'
+                '    <string name="moran_live_preview_enabled">滑行即時預覽藥丸</string>\n'
+                '    <string name="moran_live_preview_enabled_summary">滑行途中在鍵盤頂部即時浮顯目前最佳詞；上劃超出鍵盤頂邊放手即可取消</string>\n'
+                '    <string name="moran_personal_adapt_enabled">端側個人活詞典與滑行偏置</string>\n'
+                '    <string name="moran_personal_adapt_enabled_summary">純本機記憶高頻選詞、紫邊糾偏與分桶滑行落點殘差，不改魔然原生詞序（可用重設偏置一鍵清零）</string>\n',
+            )
+        )
+
     # 5) AppPrefs.kt: 补齐滑行开关 + 轨迹风格四档 + 自由单手模式（宽 60..97% + 水平偏移 0..100%）
     app_prefs = app_java / "data/prefs/AppPrefs.kt"
     print(
