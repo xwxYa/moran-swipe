@@ -778,4 +778,158 @@ class MoranSwipeAlignmentTest {
         core.onSessionEnded("clear")
         assertEquals(3, lines.size)
     }
+
+    @Test
+    fun testPersonalLexiconBoostsOovAndPersistsCleanly() {
+        val lex = MoranPersonalLexicon()
+        assertEquals(0.0, lex.scoreBonus("lznk"), 1e-9)
+        assertFalse(lex.isKnownOovWord("lznk"))
+
+        // 紫边选一次开放双拼新词 lznk 即刻转正为已知 OOV 词，且分值温和限幅
+        lex.observeAltSelected("lznk", isOov = true)
+        assertTrue(lex.isKnownOovWord("lznk"))
+        val b1 = lex.scoreBonus("lznk")
+        assertTrue("Expected positive bonus, got $b1", b1 > 0.25 && b1 <= 0.85)
+
+        // 连续高频刷分仍严格限幅 <= 0.85
+        repeat(60) { lex.observeAltSelected("lznk", isOov = true) }
+        assertTrue("Bonus must stay capped <= 0.85", lex.scoreBonus("lznk") <= 0.850001)
+
+        // TSV 序列化往返无损
+        lex.observeAccepted("uizl", isOov = false)
+        val tsv = lex.serializeTsv()
+        val lex2 = MoranPersonalLexicon()
+        lex2.loadTsv(tsv)
+        assertEquals(2, lex2.size())
+        assertTrue(lex2.isKnownOovWord("lznk"))
+        assertEquals(lex.scoreBonus("uizl"), lex2.scoreBonus("uizl"), 1e-3)
+
+        // 真实 Trie 联动：当声学优势略低于冷启动严苛门控 (+1.5) 时，已确认 OOV 词凭降门控直通 Top-1
+        val trieFile = resolveM3File("m3/assets/moran_trie.bin")
+        val trie = MoranBinaryTrie.load(trieFile.readBytes())
+        val kc = standardQwertyNormalizedCenters()
+        val seqLen = 64
+        val vocab = 27
+        val arr = FloatArray(seqLen * vocab) { -14f }
+        for (t in 0 until seqLen) arr[t * vocab + 26] = -0.02f
+        // 让 l z n k 声学领先竞争树词 lznl（类脑 vs 邻近树码）约 +0.8（不足冷启动 1.5，但超过熟词 0.35）
+        val frames = intArrayOf(6, 22, 38, 54)
+        val chars = charArrayOf('l', 'z', 'n', 'k')
+        for (i in 0 until 4) {
+            arr[frames[i] * vocab + (chars[i] - 'a')] = -0.05f
+            arr[frames[i] * vocab + 26] = -8.0f
+        }
+        // 在末位同时抬高常见词后缀 'i' 让库内词 lzli 紧咬分差（约差 0.85）
+        arr[frames[2] * vocab + ('l' - 'a')] = -0.45f
+        arr[frames[3] * vocab + ('i' - 'a')] = -0.45f
+        val sx = kc[('l' - 'a') * 2]; val sy = kc[('l' - 'a') * 2 + 1]
+        val ex = kc[('k' - 'a') * 2]; val ey = kc[('k' - 'a') * 2 + 1]
+
+        val withPersonal = trie.decode(
+            logEmissions = arr,
+            startX = sx, startY = sy, endX = ex, endY = ey,
+            keyCenters = kc,
+            beamWidth = 40,
+            topK = 5,
+            enableOpenSyllable = true,
+            personalLexicon = lex2
+        )
+        assertTrue(withPersonal.isNotEmpty())
+        assertEquals("Learned OOV word lznk must reach Top-1 with personal lexicon", "lznk", withPersonal[0].code)
+
+        lex2.resetAll()
+        assertEquals(0, lex2.size())
+        assertFalse(lex2.isKnownOovWord("lznk"))
+    }
+
+    @Test
+    fun testSwipeBiasTrackerThreeBucketsConvergenceAndCoordinatorConfirmLifecycle() {
+        val kc = standardQwertyNormalizedCenters()
+        val baseWx = doubleArrayOf(0.0, 0.0, 0.0)
+        val baseWy = doubleArrayOf(0.0, 0.0, 0.0)
+        val tracker = MoranSwipeBiasTracker()
+
+        // 向 Right 桶持续喂入稳定的 (+0.035, -0.025) 右手拇指偏移，验证精准收敛且不污染 Left/Full 桶
+        val sampleCodes = listOf("womn", "uizl", "ynwk", "wkll", "qoui", "jmtr")
+        repeat(40) { step ->
+            val code = sampleCodes[step % sampleCodes.size]
+            val i0 = code.first() - 'a'
+            val i1 = code.last() - 'a'
+            tracker.observeConfirmedSwipe(
+                bucket = TapBiasBucket.Right,
+                code = code,
+                startX = kc[i0 * 2] + 0.035,
+                startY = kc[i0 * 2 + 1] - 0.025,
+                endX = kc[i1 * 2] + 0.035,
+                endY = kc[i1 * 2 + 1] - 0.025,
+                keyCenters = kc,
+                baseThumbWx = baseWx,
+                baseThumbWy = baseWy
+            )
+        }
+        val right = tracker.get(TapBiasBucket.Right)
+        val left = tracker.get(TapBiasBucket.Left)
+        assertTrue("Right wx0 should converge toward +0.035, got ${right.wx0}", right.wx0 in 0.020..0.050)
+        assertTrue("Right wy0 should converge toward -0.025, got ${right.wy0}", right.wy0 in -0.040..-0.012)
+        assertEquals(0.0, left.wx0, 1e-9)
+        assertEquals(0, left.sampleCount)
+
+        // 极端飞手离群点（+0.45）必须被过滤，不产生跳变
+        val beforeOutlier = tracker.get(TapBiasBucket.Right)
+        tracker.observeConfirmedSwipe(
+            bucket = TapBiasBucket.Right,
+            code = "womn",
+            startX = kc[('w' - 'a') * 2] + 0.45,
+            startY = kc[('w' - 'a') * 2 + 1] + 0.45,
+            endX = kc[('n' - 'a') * 2] + 0.45,
+            endY = kc[('n' - 'a') * 2 + 1] + 0.45,
+            keyCenters = kc,
+            baseThumbWx = baseWx,
+            baseThumbWy = baseWy
+        )
+        assertEquals(beforeOutlier.sampleCount, tracker.get(TapBiasBucket.Right).sampleCount)
+        assertEquals(beforeOutlier.wx0, tracker.get(TapBiasBucket.Right).wx0, 1e-9)
+
+        tracker.resetAll()
+        assertEquals(0, tracker.get(TapBiasBucket.Right).sampleCount)
+        assertEquals(0.0, tracker.get(TapBiasBucket.Right).wx0, 1e-9)
+
+        // 协调器确认学习生命周期：连滑确认、紫边纠正确认、整词撤销零误学、逐字退格丢弃待学
+        val confirmed = ArrayList<Triple<String, Boolean, Boolean>>()
+        val coord = MoranSwipeCoordinator().apply {
+            onSwipeConfirmed = { code, isOov, isAlt, _ ->
+                confirmed.add(Triple(code, isOov, isAlt))
+            }
+        }
+        val meta = MoranSwipeCoordinator.PendingAdaptMeta(0.1, 0.2, 0.8, 0.5, kc, TapBiasBucket.Right)
+        val c1 = listOf(
+            MoranSwipeCandidate("uizl", "是在", -1.0, -3.0, 0),
+            MoranSwipeCandidate("lznk", "lznk", -1.2, -3.2, MoranBinaryTrie.FLAG_SYLLABLE)
+        )
+        // 1) 滑出 c1 -> 点选紫边 OOV 新词 lznk -> 连滑下一词自动结算 (lznk, isOov=true, isAlt=true)
+        coord.onSwipeDecoded(c1, meta)
+        assertEquals("lznk", coord.selectAlternative(1))
+        assertTrue(confirmed.isEmpty())
+        coord.onSwipeDecoded(listOf(MoranSwipeCandidate("womn", "我们", -1.0, -3.0, 0)), meta)
+        assertEquals(1, confirmed.size)
+        assertEquals(Triple("lznk", true, true), confirmed[0])
+
+        // 2) 刚滑完 womn 立刻一键整词撤销 -> 绝不误学
+        assertTrue(coord.consumeBackspaceWholeUndo(isPreeditNonEmpty = true))
+        coord.onConfirmedCommit()
+        assertEquals(1, confirmed.size)
+
+        // 3) 滑出 wkll -> 手点辅码后又退格修改（discardPendingAdaptation）-> 绝不误学
+        coord.onSwipeDecoded(listOf(MoranSwipeCandidate("wkll", "未来", -1.0, -3.0, 0)), meta)
+        coord.onManualLetterTap()
+        coord.discardPendingAdaptation()
+        coord.onConfirmedCommit()
+        assertEquals(1, confirmed.size)
+
+        // 4) 滑出 qoui -> 直接按标点/空格提交（onConfirmedCommit）-> 正常结算
+        coord.onSwipeDecoded(listOf(MoranSwipeCandidate("qoui", "切实", -1.0, -3.0, 0)), meta)
+        coord.onConfirmedCommit()
+        assertEquals(2, confirmed.size)
+        assertEquals(Triple("qoui", false, false), confirmed[1])
+    }
 }

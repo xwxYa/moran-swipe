@@ -484,6 +484,7 @@ def run_cleaning_pipeline(
     blind_ratio: float = 0.20,
     seed: int = 20261209,
     pin_blind_from: Optional[pathlib.Path] = None,
+    skip_baselines: bool = False,
 ) -> dict:
     t0 = time.perf_counter()
     trie = BinaryMoranTrieDecoder(trie_path)
@@ -860,9 +861,14 @@ def run_cleaning_pipeline(
     dominant_wp = max(clean_by_wp.keys(), key=lambda k: len(clean_by_wp[k]))
     dominant_field = fitted_tuples_by_wp[dominant_wp]
 
-    baseline_tiny_old_field = evaluate_baseline(device_blind, deploy_tiny_onnx, trie, override_thumb_field=None)
-    baseline_tiny_new_field = evaluate_baseline(device_blind, deploy_tiny_onnx, trie, override_thumb_field=dominant_field)
-    baseline_large_new_field = evaluate_baseline(device_blind, teacher_onnx, trie, override_thumb_field=dominant_field)
+    if skip_baselines:
+        baseline_tiny_old_field = {"skipped": True}
+        baseline_tiny_new_field = {"skipped": True}
+        baseline_large_new_field = {"skipped": True}
+    else:
+        baseline_tiny_old_field = evaluate_baseline(device_blind, deploy_tiny_onnx, trie, override_thumb_field=None)
+        baseline_tiny_new_field = evaluate_baseline(device_blind, deploy_tiny_onnx, trie, override_thumb_field=dominant_field)
+        baseline_large_new_field = evaluate_baseline(device_blind, teacher_onnx, trie, override_thumb_field=dominant_field)
 
     # ---------- 写盘（仅落本地隔离目录 data/recordings/cleaned_v4/） ----------
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -943,6 +949,11 @@ def main() -> None:
         default=None,
         help="可选：将旧盲测集 JSONL 涉及的会话组全部钉死在验证集，确保跨代同口径评测绝对零泄露",
     )
+    parser.add_argument(
+        "--skip-baselines",
+        action="store_true",
+        help="跳过末尾三组旧版模型全量束搜索基线评测以加快清洗（供云端独立 PK 管线使用）",
+    )
     args = parser.parse_args()
 
     report = run_cleaning_pipeline(
@@ -954,6 +965,7 @@ def main() -> None:
         out_dir=args.out_dir,
         blind_ratio=args.blind_ratio,
         pin_blind_from=args.pin_blind_from,
+        skip_baselines=args.skip_baselines,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
 

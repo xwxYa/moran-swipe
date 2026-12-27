@@ -368,6 +368,8 @@ def main() -> int:
         help="公版逆畸变去偏模式：剥离个人右手偏移并做 50% 中性 / 25% 左手 / 25% 右手全姿势对称训练与四维均衡选优",
     )
     parser.add_argument("--eval-beam-width", type=int, default=48, help="训练中间轮次监控束宽（最终导出仍用完整 80 束宽评测）")
+    parser.add_argument("--eval-max-samples", type=int, default=0, help="训练中间轮次盲测采样上限（0 表示全量；最终导出始终全量评测）")
+    parser.add_argument("--num-workers", type=int, default=0, help="DataLoader 并发进程数（Linux GPU 推荐 2）")
     parser.add_argument("--seed", type=int, default=20261209)
     parser.add_argument("--threads", type=int, default=12)
     args = parser.parse_args()
@@ -441,6 +443,9 @@ def main() -> int:
 
     # 公版去偏模式下构造固定快速均衡监控集（中性双手 + 左手镜像 + 右手 + 去偏真手，每轮仅耗时 ~25s 且严防任何偏科）
     eval_blind_items = blind_items
+    if (not args.public_debiased) and args.eval_max_samples > 0 and len(blind_items) > args.eval_max_samples:
+        step_pick = max(1, len(blind_items) // args.eval_max_samples)
+        eval_blind_items = blind_items[::step_pick][: args.eval_max_samples]
     eval_field_blind = field_dom
     public_pose_sets: Dict[str, List[dict]] = {}
     if args.public_debiased:
@@ -567,7 +572,7 @@ def main() -> int:
 
     for ep in range(1, args.epochs + 1):
         ds.set_epoch(ep)
-        loader = DataLoader(ds, batch_size=args.batch_size, shuffle=True, num_workers=0, collate_fn=collate_v4, drop_last=True)
+        loader = DataLoader(ds, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, collate_fn=collate_v4, drop_last=True)
         student.train()
         t_ep = time.perf_counter()
         ls_ctc = ls_kl = 0.0

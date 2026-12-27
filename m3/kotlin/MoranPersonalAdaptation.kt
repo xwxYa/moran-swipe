@@ -1,0 +1,257 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ * MoranSwipe v0.6.0 — 端侧个人活词典 + 滑行 6 参数空间偏置三桶自学习
+ *
+ * 设计铁律：
+ *   1. 纯 JVM 零 Android 强依赖，支持 JUnit 直接单测闭环验证。
+ *   2. 严格 100% 本地离线，遇密码框与英文模式自动静音；支持一键彻底清零。
+ *   3. 绝不干涉原生 Rime 同码内部魔然词序，仅优化不同魔然编码间的滑行消歧与个人新词直出。
+ */
+package org.fcitx.fcitx5.android.input.moran
+
+import kotlin.math.abs
+import kotlin.math.ln1p
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * 端侧个人活词典（参考 CHI '15 / Gboard 个人词典机制）：
+ * 记录用户频繁上屏、经紫边胶囊手动纠正、或经开放双拼打出的新词编码，
+ * 赋予温和限幅先验加分（上限 +0.85），并让用户确认过的开放双拼新词免受严苛 OOV 门控。
+ */
+class MoranPersonalLexicon(
+    private val maxEntries: Int = 1500,
+    private val maxBonus: Double = 0.85
+) {
+    data class Entry(
+        var score: Double,
+        var isOov: Boolean,
+        var lastSeq: Long
+    )
+
+    private val entries = LinkedHashMap<String, Entry>(256, 0.75f, true)
+    private var seqCounter: Long = 0L
+    private var dirtyCount: Int = 0
+
+    @Synchronized
+    fun size(): Int = entries.size
+
+    @Synchronized
+    fun scoreBonus(code: String): Double {
+        val e = entries[code] ?: return 0.0
+        if (e.score <= 0.0) return 0.0
+        return min(maxBonus, 0.28 * ln1p(e.score))
+    }
+
+    @Synchronized
+    fun isKnownOovWord(code: String): Boolean {
+        val e = entries[code] ?: return false
+        return e.isOov && e.score >= 0.65
+    }
+
+    /** 记录用户正常滑行确认上屏的合法魔然编码。 */
+    @Synchronized
+    fun observeAccepted(code: String, isOov: Boolean): Boolean {
+        return observeInternal(code, delta = if (isOov) 1.35 else 0.70, isOov = isOov)
+    }
+
+    /** 记录用户点击紫边备选胶囊手动纠正的魔然编码（赋予更高学习权重，减少下次再点胶囊）。 */
+    @Synchronized
+    fun observeAltSelected(code: String, isOov: Boolean): Boolean {
+        return observeInternal(code, delta = if (isOov) 2.60 else 2.10, isOov = isOov)
+    }
+
+    private fun observeInternal(code: String, delta: Double, isOov: Boolean): Boolean {
+        if (code.length !in 2..10) return false
+        for (ch in code) {
+            if (ch !in 'a'..'z') return false
+        }
+        seqCounter++
+        val cur = entries[code]
+        if (cur != null) {
+            cur.score = min(40.0, cur.score * 0.985 + delta)
+            if (isOov) cur.isOov = true
+            cur.lastSeq = seqCounter
+        } else {
+            entries[code] = Entry(score = delta, isOov = isOov, lastSeq = seqCounter)
+            pruneIfNeeded()
+        }
+        dirtyCount++
+        return dirtyCount >= 5
+    }
+
+    @Synchronized
+    fun markFlushed() {
+        dirtyCount = 0
+    }
+
+    private fun pruneIfNeeded() {
+        if (entries.size <= maxEntries) return
+        // 按综合活跃度（分值衰减 + 最近访问序）淘汰最冷门词条
+        val target = (maxEntries * 0.90).toInt().coerceAtLeast(1)
+        val ranked = entries.entries.sortedBy { it.value.score + (it.value.lastSeq.toDouble() / max(1L, seqCounter)) * 2.0 }
+        val toDrop = entries.size - target
+        for (i in 0 until toDrop) {
+            entries.remove(ranked[i].key)
+        }
+    }
+
+    @Synchronized
+    fun resetAll() {
+        entries.clear()
+        seqCounter = 0L
+        dirtyCount = 0
+    }
+
+    @Synchronized
+    fun serializeTsv(): String {
+        val sb = StringBuilder(entries.size * 24)
+        for ((code, e) in entries) {
+            sb.append(code).append('\t')
+                .append(String.format(java.util.Locale.US, "%.3f", e.score)).append('\t')
+                .append(if (e.isOov) '1' else '0').append('\t')
+                .append(e.lastSeq).append('\n')
+        }
+        return sb.toString()
+    }
+
+    @Synchronized
+    fun loadTsv(text: String) {
+        entries.clear()
+        var maxSeq = 0L
+        for (rawLine in text.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            val parts = line.split('\t')
+            if (parts.size < 3) continue
+            val code = parts[0]
+            if (code.length !in 2..10 || code.any { it !in 'a'..'z' }) continue
+            val sc = parts[1].toDoubleOrNull()?.coerceIn(0.0, 40.0) ?: continue
+            val oov = parts[2] == "1"
+            val seq = parts.getOrNull(3)?.toLongOrNull() ?: (++maxSeq)
+            if (seq > maxSeq) maxSeq = seq
+            entries[code] = Entry(sc, oov, seq)
+        }
+        seqCounter = maxSeq
+        dirtyCount = 0
+        pruneIfNeeded()
+    }
+}
+
+/**
+ * 滑行起终点 6 参数空间偏置三桶（Full / Left / Right）端侧在线自适应器
+ * （参考 MobileHCI '22 Spatial Model Personalization in Gboard）：
+ * 学习相对当前 moran_trie.bin 基准场的残差增量 (dWx[3], dWy[3])，
+ * 换手机、调整键盘宽度或切换左右手后滑行数十词即可自动贴合手指落点。
+ */
+data class SwipeBiasField(
+    val wx0: Double = 0.0,
+    val wx1: Double = 0.0,
+    val wx2: Double = 0.0,
+    val wy0: Double = 0.0,
+    val wy1: Double = 0.0,
+    val wy2: Double = 0.0,
+    val sampleCount: Int = 0
+) {
+    fun toWxArray(): DoubleArray = doubleArrayOf(wx0, wx1, wx2)
+    fun toWyArray(): DoubleArray = doubleArrayOf(wy0, wy1, wy2)
+}
+
+class MoranSwipeBiasTracker(
+    private val baseLr: Double = 0.032,
+    private val maxAbsConst: Double = 0.065,
+    private val maxAbsSlope: Double = 0.055
+) {
+    private val buckets = HashMap<TapBiasBucket, SwipeBiasField>(3).apply {
+        put(TapBiasBucket.Full, SwipeBiasField())
+        put(TapBiasBucket.Left, SwipeBiasField())
+        put(TapBiasBucket.Right, SwipeBiasField())
+    }
+
+    @Synchronized
+    fun get(bucket: TapBiasBucket): SwipeBiasField = buckets[bucket] ?: SwipeBiasField()
+
+    @Synchronized
+    fun loadBucket(bucket: TapBiasBucket, field: SwipeBiasField) {
+        buckets[bucket] = SwipeBiasField(
+            wx0 = field.wx0.coerceIn(-maxAbsConst, maxAbsConst),
+            wx1 = field.wx1.coerceIn(-maxAbsSlope, maxAbsSlope),
+            wx2 = field.wx2.coerceIn(-maxAbsSlope, maxAbsSlope),
+            wy0 = field.wy0.coerceIn(-maxAbsConst, maxAbsConst),
+            wy1 = field.wy1.coerceIn(-maxAbsSlope, maxAbsSlope),
+            wy2 = field.wy2.coerceIn(-maxAbsSlope, maxAbsSlope),
+            sampleCount = field.sampleCount.coerceAtLeast(0)
+        )
+    }
+
+    /**
+     * 在高置信滑行确认上屏后，用起终点残差做带 L2 阻尼的 Online SGD 微调该布局桶的 6 参数偏移增量。
+     */
+    @Synchronized
+    fun observeConfirmedSwipe(
+        bucket: TapBiasBucket,
+        code: String,
+        startX: Double,
+        startY: Double,
+        endX: Double,
+        endY: Double,
+        keyCenters: DoubleArray,
+        baseThumbWx: DoubleArray,
+        baseThumbWy: DoubleArray
+    ): SwipeBiasField {
+        if (code.length < 2 || keyCenters.size < 52 || baseThumbWx.size < 3 || baseThumbWy.size < 3) {
+            return get(bucket)
+        }
+        val i0 = code[0] - 'a'
+        val i1 = code[code.length - 1] - 'a'
+        if (i0 !in 0..25 || i1 !in 0..25) return get(bucket)
+
+        var cur = get(bucket)
+        val effLr = if (cur.sampleCount < 25) max(baseLr, 1.0 / (cur.sampleCount + 12.0)) else baseLr
+        val decay = 0.997 // 轻微 L2 阻尼防长程漂移
+
+        var wx0 = cur.wx0; var wx1 = cur.wx1; var wx2 = cur.wx2
+        var wy0 = cur.wy0; var wy1 = cur.wy1; var wy2 = cur.wy2
+        var updatedAny = false
+
+        val endpoints = arrayOf(
+            doubleArrayOf(startX, startY, keyCenters[i0 * 2], keyCenters[i0 * 2 + 1]),
+            doubleArrayOf(endX, endY, keyCenters[i1 * 2], keyCenters[i1 * 2 + 1])
+        )
+        for (ep in endpoints) {
+            val ox = ep[0]; val oy = ep[1]
+            val kx = ep[2]; val ky = ep[3]
+            if (!ox.isFinite() || !oy.isFinite() || !kx.isFinite() || !ky.isFinite()) continue
+            val predX = kx + (baseThumbWx[0] + wx0) + (baseThumbWx[1] + wx1) * kx + (baseThumbWx[2] + wx2) * ky
+            val predY = ky + (baseThumbWy[0] + wy0) + (baseThumbWy[1] + wy1) * kx + (baseThumbWy[2] + wy2) * ky
+            val errX = ox - predX
+            val errY = oy - predY
+            // 仅吸收合理落点残差，过滤滑飞/误触离群点
+            if (abs(errX) > 0.14 || abs(errY) > 0.22) continue
+
+            // 以中心 (0.5, 0.5) 居中化特征，避免常数项与斜率项耦合震荡
+            val cx = kx - 0.5
+            val cy = ky - 0.5
+            wx0 = (wx0 * decay + effLr * errX).coerceIn(-maxAbsConst, maxAbsConst)
+            wx1 = (wx1 * decay + effLr * 0.65 * errX * cx).coerceIn(-maxAbsSlope, maxAbsSlope)
+            wx2 = (wx2 * decay + effLr * 0.65 * errX * cy).coerceIn(-maxAbsSlope, maxAbsSlope)
+
+            wy0 = (wy0 * decay + effLr * errY).coerceIn(-maxAbsConst, maxAbsConst)
+            wy1 = (wy1 * decay + effLr * 0.65 * errY * cx).coerceIn(-maxAbsSlope, maxAbsSlope)
+            wy2 = (wy2 * decay + effLr * 0.65 * errY * cy).coerceIn(-maxAbsSlope, maxAbsSlope)
+            updatedAny = true
+        }
+
+        if (!updatedAny) return cur
+        val next = SwipeBiasField(wx0, wx1, wx2, wy0, wy1, wy2, cur.sampleCount + 1)
+        buckets[bucket] = next
+        return next
+    }
+
+    @Synchronized
+    fun resetAll() {
+        for (b in TapBiasBucket.entries) {
+            buckets[b] = SwipeBiasField()
+        }
+    }
+}

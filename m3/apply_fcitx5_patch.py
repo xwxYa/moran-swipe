@@ -48,6 +48,7 @@ def apply_all(
     for fn in [
         "MoranSwipeFeatures.kt",
         "MoranBinaryTrie.kt",
+        "MoranPersonalAdaptation.kt",
         "MoranOnnxEngine.kt",
         "MoranSwipeOverlayView.kt",
         "MoranSwipeCoordinator.kt",
@@ -283,6 +284,18 @@ def apply_all(
     )
     print(
         patch_once(
+            app_res / "values/strings.xml",
+            'name="moran_live_preview_enabled"',
+            '    <string name="moran_telemetry_cleared_toast">Cleared %d local telemetry file(s)</string>\n',
+            '    <string name="moran_telemetry_cleared_toast">Cleared %d local telemetry file(s)</string>\n'
+            '    <string name="moran_live_preview_enabled">Live swipe preview pill</string>\n'
+            '    <string name="moran_live_preview_enabled_summary">Show real-time top candidate above the keyboard while gliding; drag above top edge to cancel</string>\n'
+            '    <string name="moran_personal_adapt_enabled">Local personal lexicon &amp; swipe bias</string>\n'
+            '    <string name="moran_personal_adapt_enabled_summary">Silently adapt to frequent words, chip picks, and per-layout glide offset offline (never alters Rime word order)</string>\n',
+        )
+    )
+    print(
+        patch_once(
             app_res / "values-zh-rCN/strings.xml",
             'name="moran_swipe_enabled"',
             '    <string name="keyboard_side_padding">键盘两侧边距</string>\n',
@@ -357,6 +370,19 @@ def apply_all(
         )
     )
 
+    print(
+        patch_once(
+            app_res / "values-zh-rCN/strings.xml",
+            'name="moran_live_preview_enabled"',
+            '    <string name="moran_telemetry_cleared_toast">已清空 %d 个本地采样文件</string>\n',
+            '    <string name="moran_telemetry_cleared_toast">已清空 %d 个本地采样文件</string>\n'
+            '    <string name="moran_live_preview_enabled">滑行实时预览药丸</string>\n'
+            '    <string name="moran_live_preview_enabled_summary">滑行途中在键盘顶部实时浮显当前最佳词；上划超出键盘顶边松手即可取消</string>\n'
+            '    <string name="moran_personal_adapt_enabled">端侧个人活词典与滑行偏置</string>\n'
+            '    <string name="moran_personal_adapt_enabled_summary">纯本地记忆高频选词、紫边纠偏与分桶滑行落点残差，不改魔然原生词序（可用重置偏置一键清零）</string>\n',
+        )
+    )
+
     # 5) AppPrefs.kt: 补齐滑行开关 + 轨迹风格四档 + 自由单手模式（宽 60..97% + 水平偏移 0..100%）
     app_prefs = app_java / "data/prefs/AppPrefs.kt"
     print(
@@ -397,6 +423,14 @@ def apply_all(
             "        val moranOpenSyllableEnabled = switch(\n"
             '            R.string.moran_open_syllable_enabled, "moran_open_syllable_enabled", true,\n'
             "            R.string.moran_open_syllable_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
+            "        val moranLivePreviewEnabled = switch(\n"
+            '            R.string.moran_live_preview_enabled, "moran_live_preview_enabled", true,\n'
+            "            R.string.moran_live_preview_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
+            "        val moranPersonalAdaptEnabled = switch(\n"
+            '            R.string.moran_personal_adapt_enabled, "moran_personal_adapt_enabled", true,\n'
+            "            R.string.moran_personal_adapt_enabled_summary\n"
             "        ) { moranSwipeEnabled.getValue() }\n\n"
             "        val moranTelemetryEnabled = switch(\n"
             '            R.string.moran_telemetry_enabled, "moran_telemetry_enabled", false,\n'
@@ -456,6 +490,14 @@ def apply_all(
             "        val moranOpenSyllableEnabled = switch(\n"
             '            R.string.moran_open_syllable_enabled, "moran_open_syllable_enabled", true,\n'
             "            R.string.moran_open_syllable_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
+            "        val moranLivePreviewEnabled = switch(\n"
+            '            R.string.moran_live_preview_enabled, "moran_live_preview_enabled", true,\n'
+            "            R.string.moran_live_preview_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
+            "        val moranPersonalAdaptEnabled = switch(\n"
+            '            R.string.moran_personal_adapt_enabled, "moran_personal_adapt_enabled", true,\n'
+            "            R.string.moran_personal_adapt_enabled_summary\n"
             "        ) { moranSwipeEnabled.getValue() }\n\n"
             "        val moranTelemetryEnabled = switch(\n"
             '            R.string.moran_telemetry_enabled, "moran_telemetry_enabled", false,\n'
@@ -520,6 +562,14 @@ def apply_all(
             '            R.string.moran_open_syllable_enabled, "moran_open_syllable_enabled", true,\n'
             "            R.string.moran_open_syllable_enabled_summary\n"
             "        ) { moranSwipeEnabled.getValue() }\n\n"
+            "        val moranLivePreviewEnabled = switch(\n"
+            '            R.string.moran_live_preview_enabled, "moran_live_preview_enabled", true,\n'
+            "            R.string.moran_live_preview_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
+            "        val moranPersonalAdaptEnabled = switch(\n"
+            '            R.string.moran_personal_adapt_enabled, "moran_personal_adapt_enabled", true,\n'
+            "            R.string.moran_personal_adapt_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
             "        val moranTelemetryEnabled = switch(\n"
             '            R.string.moran_telemetry_enabled, "moran_telemetry_enabled", false,\n'
             "            R.string.moran_telemetry_enabled_summary\n"
@@ -528,6 +578,30 @@ def apply_all(
             '            R.string.moran_telemetry_clear, "moran_telemetry_clear", false,\n'
             "            R.string.moran_telemetry_clear_summary\n"
             "        )\n",
+        )
+    )
+
+    # 兼容 v0.4.0 / v0.5.0 补丁树：增补 moranLivePreviewEnabled 与 moranPersonalAdaptEnabled
+    print(
+        patch_once(
+            app_prefs,
+            "val moranLivePreviewEnabled =",
+            "        val moranOpenSyllableEnabled = switch(\n"
+            '            R.string.moran_open_syllable_enabled, "moran_open_syllable_enabled", true,\n'
+            "            R.string.moran_open_syllable_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n",
+            "        val moranOpenSyllableEnabled = switch(\n"
+            '            R.string.moran_open_syllable_enabled, "moran_open_syllable_enabled", true,\n'
+            "            R.string.moran_open_syllable_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
+            "        val moranLivePreviewEnabled = switch(\n"
+            '            R.string.moran_live_preview_enabled, "moran_live_preview_enabled", true,\n'
+            "            R.string.moran_live_preview_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
+            "        val moranPersonalAdaptEnabled = switch(\n"
+            '            R.string.moran_personal_adapt_enabled, "moran_personal_adapt_enabled", true,\n'
+            "            R.string.moran_personal_adapt_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n",
         )
     )
 
@@ -1107,18 +1181,45 @@ def apply_all(
             "import org.fcitx.fcitx5.android.input.picker.PickerWindow\n\n"
             "sealed class KeyAction {\n",
             "import org.fcitx.fcitx5.android.input.moran.MoranSwipeCandidate\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeCoordinator\n"
             "import org.fcitx.fcitx5.android.input.moran.MoranSwipeTrace\n"
             "import org.fcitx.fcitx5.android.input.picker.PickerWindow\n\n"
             "sealed class KeyAction {\n\n"
             "    data class MoranSwipeAction(\n"
             "        val candidates: List<MoranSwipeCandidate>,\n"
-            "        val trace: MoranSwipeTrace? = null\n"
+            "        val trace: MoranSwipeTrace? = null,\n"
+            "        val adaptMeta: MoranSwipeCoordinator.PendingAdaptMeta? = null\n"
             "    ) : KeyAction()\n\n"
             "    data class MoranSwipeSelectAltAction(val candidateIndex: Int) : KeyAction()\n\n"
             "    data class MoranBrokenCodeAutoFixAction(\n"
             "        val rawCode: String,\n"
             "        val fixedCode: String,\n"
             "        val fixedPreview: String\n"
+            "    ) : KeyAction()\n",
+        )
+    )
+    # 兼容 v0.4.0 / v0.5.0 补丁树：给 MoranSwipeAction 增补 adaptMeta 字段
+    print(
+        patch_once(
+            key_action,
+            "val adaptMeta: MoranSwipeCoordinator.PendingAdaptMeta?",
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeCandidate\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeTrace\n"
+            "import org.fcitx.fcitx5.android.input.picker.PickerWindow\n\n"
+            "sealed class KeyAction {\n\n"
+            "    data class MoranSwipeAction(\n"
+            "        val candidates: List<MoranSwipeCandidate>,\n"
+            "        val trace: MoranSwipeTrace? = null\n"
+            "    ) : KeyAction()\n",
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeCandidate\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeCoordinator\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeTrace\n"
+            "import org.fcitx.fcitx5.android.input.picker.PickerWindow\n\n"
+            "sealed class KeyAction {\n\n"
+            "    data class MoranSwipeAction(\n"
+            "        val candidates: List<MoranSwipeCandidate>,\n"
+            "        val trace: MoranSwipeTrace? = null,\n"
+            "        val adaptMeta: MoranSwipeCoordinator.PendingAdaptMeta? = null\n"
             "    ) : KeyAction()\n",
         )
     )
@@ -1151,6 +1252,8 @@ def apply_all(
             "    private val keepLettersUppercase by AppPrefs.getInstance().keyboard.keepLettersUppercase\n"
             "    private val moranSwipeEnabled by AppPrefs.getInstance().keyboard.moranSwipeEnabled\n"
             "    private val moranOpenSyllableEnabled by AppPrefs.getInstance().keyboard.moranOpenSyllableEnabled\n"
+            "    private val moranLivePreviewEnabled by AppPrefs.getInstance().keyboard.moranLivePreviewEnabled\n"
+            "    private val moranPersonalAdaptEnabled by AppPrefs.getInstance().keyboard.moranPersonalAdaptEnabled\n"
             "    private val moranTelemetryEnabledPref = AppPrefs.getInstance().keyboard.moranTelemetryEnabled\n"
             "    private val moranTelemetryEnabled by moranTelemetryEnabledPref\n"
             "    private val moranTelemetryClear = AppPrefs.getInstance().keyboard.moranTelemetryClear\n"
@@ -1191,9 +1294,9 @@ def apply_all(
             "        context = context,\n"
             "        keyboardRoot = this,\n"
             "        onDispatchNativeTouch = { nativeEv -> super.dispatchTouchEvent(nativeEv) },\n"
-            "        onSwipeDecoded = { candidates, trace ->\n"
+            "        onSwipeDecoded = { candidates, trace, adaptMeta ->\n"
             "            clearTapStrokeSession()\n"
-            "            onAction(KeyAction.MoranSwipeAction(candidates, trace), KeyActionListener.Source.Keyboard)\n"
+            "            onAction(KeyAction.MoranSwipeAction(candidates, trace, adaptMeta), KeyActionListener.Source.Keyboard)\n"
             "        }\n"
             "    ).apply {\n"
             "        layoutContextProvider = { alphaW, alphaH ->\n"
@@ -1329,6 +1432,8 @@ def apply_all(
             "        swipeController.isPasswordSuspended = moranSwipeSuspendedForPassword\n"
             "        swipeController.enabled = moranSwipeEnabled && !moranSwipeSuspendedForPassword\n"
             "        swipeController.openSyllableEnabled = moranOpenSyllableEnabled\n"
+            "        swipeController.livePreviewEnabled = moranLivePreviewEnabled\n"
+            "        swipeController.personalAdaptEnabled = moranPersonalAdaptEnabled\n"
             "        swipeController.captureTrace = moranTelemetryEnabled && !moranSwipeSuspendedForPassword\n"
             "        swipeController.tapHeatmapStrength = tapHeatmapMode.strength\n"
             "        swipeController.brokenCodeMode = brokenCodeMode.mode\n"
@@ -1373,6 +1478,8 @@ def apply_all(
             "    private val telemetryRecorder = MoranTelemetryRecorder.getInstance(context)\n",
             "    private val moranSwipeEnabled by AppPrefs.getInstance().keyboard.moranSwipeEnabled\n"
             "    private val moranOpenSyllableEnabled by AppPrefs.getInstance().keyboard.moranOpenSyllableEnabled\n"
+            "    private val moranLivePreviewEnabled by AppPrefs.getInstance().keyboard.moranLivePreviewEnabled\n"
+            "    private val moranPersonalAdaptEnabled by AppPrefs.getInstance().keyboard.moranPersonalAdaptEnabled\n"
             "    private val moranTelemetryEnabledPref = AppPrefs.getInstance().keyboard.moranTelemetryEnabled\n"
             "    private val moranTelemetryEnabled by moranTelemetryEnabledPref\n"
             "    private val moranTelemetryClear = AppPrefs.getInstance().keyboard.moranTelemetryClear\n"
@@ -1437,7 +1544,9 @@ def apply_all(
             "        telemetryRecorder.setEnabled(moranTelemetryEnabled)\n"
             "        swipeController.isPasswordSuspended = moranSwipeSuspendedForPassword\n"
             "        swipeController.enabled = moranSwipeEnabled && !moranSwipeSuspendedForPassword\n"
-            "        swipeController.openSyllableEnabled = moranOpenSyllableEnabled\n",
+            "        swipeController.openSyllableEnabled = moranOpenSyllableEnabled\n"
+            "        swipeController.livePreviewEnabled = moranLivePreviewEnabled\n"
+            "        swipeController.personalAdaptEnabled = moranPersonalAdaptEnabled\n",
         )
     )
     print(
@@ -1451,6 +1560,42 @@ def apply_all(
             "        if (moranTelemetryClear.getValue()) {\n"
             "            triggerClearTelemetryFiles()\n"
             "        }\n",
+        )
+    )
+
+    # 兼容 v0.4.0 / v0.5.0 补丁树：TextKeyboard 增补实时预览与端侧个性自适应透传
+    print(
+        patch_once(
+            text_kb,
+            "private val moranLivePreviewEnabled",
+            "    private val moranOpenSyllableEnabled by AppPrefs.getInstance().keyboard.moranOpenSyllableEnabled\n",
+            "    private val moranOpenSyllableEnabled by AppPrefs.getInstance().keyboard.moranOpenSyllableEnabled\n"
+            "    private val moranLivePreviewEnabled by AppPrefs.getInstance().keyboard.moranLivePreviewEnabled\n"
+            "    private val moranPersonalAdaptEnabled by AppPrefs.getInstance().keyboard.moranPersonalAdaptEnabled\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "onSwipeDecoded = { candidates, trace, adaptMeta ->",
+            "        onSwipeDecoded = { candidates, trace ->\n"
+            "            clearTapStrokeSession()\n"
+            "            onAction(KeyAction.MoranSwipeAction(candidates, trace), KeyActionListener.Source.Keyboard)\n"
+            "        }\n",
+            "        onSwipeDecoded = { candidates, trace, adaptMeta ->\n"
+            "            clearTapStrokeSession()\n"
+            "            onAction(KeyAction.MoranSwipeAction(candidates, trace, adaptMeta), KeyActionListener.Source.Keyboard)\n"
+            "        }\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "swipeController.livePreviewEnabled = moranLivePreviewEnabled",
+            "        swipeController.openSyllableEnabled = moranOpenSyllableEnabled\n",
+            "        swipeController.openSyllableEnabled = moranOpenSyllableEnabled\n"
+            "        swipeController.livePreviewEnabled = moranLivePreviewEnabled\n"
+            "        swipeController.personalAdaptEnabled = moranPersonalAdaptEnabled\n",
         )
     )
 
@@ -1852,8 +1997,18 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             "import org.fcitx.fcitx5.android.core.FcitxAPI\n",
             "import org.fcitx.fcitx5.android.core.FcitxAPI\n"
             "import org.fcitx.fcitx5.android.core.FcitxKeyMapping\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranOnnxEngine\n"
             "import org.fcitx.fcitx5.android.input.moran.MoranSwipeCoordinator\n"
             "import org.fcitx.fcitx5.android.input.moran.MoranTelemetryRecorder\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "import org.fcitx.fcitx5.android.input.moran.MoranOnnxEngine",
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeCoordinator\n",
+            "import org.fcitx.fcitx5.android.input.moran.MoranOnnxEngine\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipeCoordinator\n",
         )
     )
     print(
@@ -1873,11 +2028,51 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             "val swipeCoordinator = MoranSwipeCoordinator()",
             "    private var backspaceSwipeState = Stopped\n",
             "    private var backspaceSwipeState = Stopped\n\n"
-            "    val swipeCoordinator = MoranSwipeCoordinator()\n"
+            "    val swipeCoordinator = MoranSwipeCoordinator().apply {\n"
+            "        onSwipeConfirmed = { code, isOov, isAltSelected, meta ->\n"
+            "            if (meta != null && AppPrefs.getInstance().keyboard.moranPersonalAdaptEnabled.getValue()) {\n"
+            "                MoranOnnxEngine.getInstance(context).observeConfirmedSwipe(\n"
+            "                    code = code,\n"
+            "                    isOov = isOov,\n"
+            "                    isAltSelected = isAltSelected,\n"
+            "                    bucket = meta.bucket,\n"
+            "                    startX = meta.startX,\n"
+            "                    startY = meta.startY,\n"
+            "                    endX = meta.endX,\n"
+            "                    endY = meta.endY,\n"
+            "                    keyCenters = meta.keyCenters\n"
+            "                )\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
             "    var onTapBackspaceHook: (() -> Unit)? = null\n"
             "    val telemetryRecorder by lazy {\n"
             "        MoranTelemetryRecorder.getInstance(context).also {\n"
             "            it.setEnabled(AppPrefs.getInstance().keyboard.moranTelemetryEnabled.getValue())\n"
+            "        }\n"
+            "    }\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "onSwipeConfirmed =",
+            "    val swipeCoordinator = MoranSwipeCoordinator()\n",
+            "    val swipeCoordinator = MoranSwipeCoordinator().apply {\n"
+            "        onSwipeConfirmed = { code, isOov, isAltSelected, meta ->\n"
+            "            if (meta != null && AppPrefs.getInstance().keyboard.moranPersonalAdaptEnabled.getValue()) {\n"
+            "                MoranOnnxEngine.getInstance(context).observeConfirmedSwipe(\n"
+            "                    code = code,\n"
+            "                    isOov = isOov,\n"
+            "                    isAltSelected = isAltSelected,\n"
+            "                    bucket = meta.bucket,\n"
+            "                    startX = meta.startX,\n"
+            "                    startY = meta.startY,\n"
+            "                    endX = meta.endX,\n"
+            "                    endY = meta.endY,\n"
+            "                    keyCenters = meta.keyCenters\n"
+            "                )\n"
+            "            }\n"
             "        }\n"
             "    }\n",
         )
@@ -1901,7 +2096,7 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             "                    if (!isEmpty()) {\n"
             "                        select(0)\n"
             "                    }\n"
-            "                    val code = swipeCoordinator.onSwipeDecoded(action.candidates) ?: return@postFcitxJob\n"
+            "                    val code = swipeCoordinator.onSwipeDecoded(action.candidates, action.adaptMeta) ?: return@postFcitxJob\n"
             "                    telemetryRecorder.onSwipeSubmitted(action.trace, action.candidates)\n"
             "                    for (ch in code) {\n"
             "                        sendKey(ch)\n"
@@ -1932,6 +2127,54 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             "                        swipeCoordinator.onManualLetterTap()\n"
             "                        telemetryRecorder.onManualLetterKey(action.act[0])\n"
             "                    } else {\n"
+            "                        swipeCoordinator.onConfirmedCommit()\n"
+            "                        telemetryRecorder.onSessionEnded(\"key\")\n"
+            "                    }\n"
+            "                    sendKey(action.act, action.states.states, action.code)\n"
+            "                }\n"
+            "                is SymAction -> service.postFcitxJob {\n"
+            "                    if (action.sym.sym == FcitxKeyMapping.FcitxKey_BackSpace) {\n"
+            "                        if (swipeCoordinator.consumeBackspaceWholeUndo(!isEmpty())) {\n"
+            "                            telemetryRecorder.onSwipeWholeUndone()\n"
+            "                            reset()\n"
+            "                            return@postFcitxJob\n"
+            "                        } else {\n"
+            "                            swipeCoordinator.discardPendingAdaptation()\n"
+            "                            onTapBackspaceHook?.invoke()\n"
+            "                            telemetryRecorder.onRetypeBackspace()\n"
+            "                        }\n"
+            "                    } else {\n"
+            "                        swipeCoordinator.onConfirmedCommit()\n"
+            "                        telemetryRecorder.onSessionEnded(\"sym\")\n"
+            "                    }\n"
+            "                    sendKey(action.sym, action.states)\n"
+            "                }\n"
+            "                is CommitAction -> service.postFcitxJob {\n"
+            "                    swipeCoordinator.onConfirmedCommit()\n"
+            "                    telemetryRecorder.onSessionEnded(\"commit\")\n"
+            "                    commitAndReset()\n"
+            "                    service.lifecycleScope.launch { service.commitText(action.text) }\n"
+            "                }\n",
+        )
+    )
+    # 兼容 v0.4.0 / v0.5.0 补丁树：升级 CommonKeyActionListener 的 adaptMeta 透传与确认回调触发点
+    print(
+        patch_once(
+            ckal,
+            "onSwipeDecoded(action.candidates, action.adaptMeta)",
+            "                    val code = swipeCoordinator.onSwipeDecoded(action.candidates) ?: return@postFcitxJob\n",
+            "                    val code = swipeCoordinator.onSwipeDecoded(action.candidates, action.adaptMeta) ?: return@postFcitxJob\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "swipeCoordinator.discardPendingAdaptation()",
+            "                is FcitxKeyAction -> service.postFcitxJob {\n"
+            "                    if (action.act.length == 1 && action.act[0].isLetter()) {\n"
+            "                        swipeCoordinator.onManualLetterTap()\n"
+            "                        telemetryRecorder.onManualLetterKey(action.act[0])\n"
+            "                    } else {\n"
             "                        swipeCoordinator.clear()\n"
             "                        telemetryRecorder.onSessionEnded(\"key\")\n"
             "                    }\n"
@@ -1955,10 +2198,37 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             "                }\n"
             "                is CommitAction -> service.postFcitxJob {\n"
             "                    swipeCoordinator.clear()\n"
-            "                    telemetryRecorder.onSessionEnded(\"commit\")\n"
-            "                    commitAndReset()\n"
-            "                    service.lifecycleScope.launch { service.commitText(action.text) }\n"
-            "                }\n",
+            "                    telemetryRecorder.onSessionEnded(\"commit\")\n",
+            "                is FcitxKeyAction -> service.postFcitxJob {\n"
+            "                    if (action.act.length == 1 && action.act[0].isLetter()) {\n"
+            "                        swipeCoordinator.onManualLetterTap()\n"
+            "                        telemetryRecorder.onManualLetterKey(action.act[0])\n"
+            "                    } else {\n"
+            "                        swipeCoordinator.onConfirmedCommit()\n"
+            "                        telemetryRecorder.onSessionEnded(\"key\")\n"
+            "                    }\n"
+            "                    sendKey(action.act, action.states.states, action.code)\n"
+            "                }\n"
+            "                is SymAction -> service.postFcitxJob {\n"
+            "                    if (action.sym.sym == FcitxKeyMapping.FcitxKey_BackSpace) {\n"
+            "                        if (swipeCoordinator.consumeBackspaceWholeUndo(!isEmpty())) {\n"
+            "                            telemetryRecorder.onSwipeWholeUndone()\n"
+            "                            reset()\n"
+            "                            return@postFcitxJob\n"
+            "                        } else {\n"
+            "                            swipeCoordinator.discardPendingAdaptation()\n"
+            "                            onTapBackspaceHook?.invoke()\n"
+            "                            telemetryRecorder.onRetypeBackspace()\n"
+            "                        }\n"
+            "                    } else {\n"
+            "                        swipeCoordinator.onConfirmedCommit()\n"
+            "                        telemetryRecorder.onSessionEnded(\"sym\")\n"
+            "                    }\n"
+            "                    sendKey(action.sym, action.states)\n"
+            "                }\n"
+            "                is CommitAction -> service.postFcitxJob {\n"
+            "                    swipeCoordinator.onConfirmedCommit()\n"
+            "                    telemetryRecorder.onSessionEnded(\"commit\")\n",
         )
     )
     print("=== ALL M3 PATCHES APPLIED CLEANLY ===")

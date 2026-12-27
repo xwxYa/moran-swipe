@@ -398,7 +398,10 @@ class MoranBinaryTrie private constructor(
         straightness: Double = Double.NaN,
         enableOpenSyllable: Boolean = true,
         openOovOffset: Double = -0.5,
-        openTop1CtcMargin: Double = 1.5
+        openTop1CtcMargin: Double = 1.5,
+        personalLexicon: MoranPersonalLexicon? = null,
+        extraThumbWx: DoubleArray? = null,
+        extraThumbWy: DoubleArray? = null
     ): List<MoranSwipeCandidate> {
         val blankIdx = vocabSize - 1
         var beams = HashMap<Int, BeamState>(beamWidth * 2)
@@ -530,7 +533,8 @@ class MoranBinaryTrie private constructor(
             val fBonus = if ((flags and FLAG_FIXED) != 0) fixedBonus else 0.0
             val auxPen = if ((flags and FLAG_CHAR_AUX) != 0 && (flags and FLAG_FIXED) == 0) charAuxPenalty else 0.0
             val s4Pen = if ((flags and FLAG_SHORT4) != 0) short4Penalty else 0.0
-            val score = ctcScore + freqWeight * topLogW[nid].toDouble() + fBonus - auxPen - s4Pen
+            val pBonus = personalLexicon?.scoreBonus(st.code) ?: 0.0
+            val score = ctcScore + freqWeight * topLogW[nid].toDouble() + fBonus - auxPen - s4Pen + pBonus
             cands.add(
                 MoranSwipeCandidate(
                     code = st.code,
@@ -551,8 +555,12 @@ class MoranBinaryTrie private constructor(
             !startX.isNaN() && !startY.isNaN() && !endX.isNaN() && !endY.isNaN() &&
             keyCenters != null && keyCenters.size >= 52 && pool.isNotEmpty()
         ) {
-            val wx0 = thumbWx[0]; val wx1 = thumbWx[1]; val wx2 = thumbWx[2]
-            val wy0 = thumbWy[0]; val wy1 = thumbWy[1]; val wy2 = thumbWy[2]
+            val wx0 = thumbWx[0] + (extraThumbWx?.getOrNull(0) ?: 0.0)
+            val wx1 = thumbWx[1] + (extraThumbWx?.getOrNull(1) ?: 0.0)
+            val wx2 = thumbWx[2] + (extraThumbWx?.getOrNull(2) ?: 0.0)
+            val wy0 = thumbWy[0] + (extraThumbWy?.getOrNull(0) ?: 0.0)
+            val wy1 = thumbWy[1] + (extraThumbWy?.getOrNull(1) ?: 0.0)
+            val wy2 = thumbWy[2] + (extraThumbWy?.getOrNull(2) ?: 0.0)
             pool.map { c ->
                 val i0 = c.code[0] - 'a'
                 val i1 = c.code[c.code.length - 1] - 'a'
@@ -587,8 +595,12 @@ class MoranBinaryTrie private constructor(
                 val hasEp = endpointWeight > 0.0 &&
                     !startX.isNaN() && !startY.isNaN() && !endX.isNaN() && !endY.isNaN() &&
                     keyCenters != null && keyCenters.size >= 52
-                val wx0 = thumbWx[0]; val wx1 = thumbWx[1]; val wx2 = thumbWx[2]
-                val wy0 = thumbWy[0]; val wy1 = thumbWy[1]; val wy2 = thumbWy[2]
+                val wx0 = thumbWx[0] + (extraThumbWx?.getOrNull(0) ?: 0.0)
+                val wx1 = thumbWx[1] + (extraThumbWx?.getOrNull(1) ?: 0.0)
+                val wx2 = thumbWx[2] + (extraThumbWx?.getOrNull(2) ?: 0.0)
+                val wy0 = thumbWy[0] + (extraThumbWy?.getOrNull(0) ?: 0.0)
+                val wy1 = thumbWy[1] + (extraThumbWy?.getOrNull(1) ?: 0.0)
+                val wy2 = thumbWy[2] + (extraThumbWy?.getOrNull(2) ?: 0.0)
 
                 var openTop1Cand: MoranSwipeCandidate? = null
                 var openAltCand: MoranSwipeCandidate? = null
@@ -620,8 +632,12 @@ class MoranBinaryTrie private constructor(
                     } else {
                         0.0
                     }
-                    val rawScore = octc + openOovOffset + 0.15 * (avgSw - 5.0) - lenPen - epPen
-                    val canBeatTop1 = octc >= treeBestCtc + openTop1CtcMargin
+                    val knownUserOov = personalLexicon?.isKnownOovWord(ocode) == true
+                    val pBonus = personalLexicon?.scoreBonus(ocode) ?: 0.0
+                    val effOffset = if (knownUserOov) 0.25 else openOovOffset
+                    val effMargin = if (knownUserOov) 0.35 else openTop1CtcMargin
+                    val rawScore = octc + effOffset + pBonus + 0.15 * (avgSw - 5.0) - lenPen - epPen
+                    val canBeatTop1 = octc >= treeBestCtc + effMargin
                     val finalScore = if (canBeatTop1) rawScore else min(rawScore, top1Score - 0.05)
                     val item = MoranSwipeCandidate(
                         code = ocode,

@@ -19,6 +19,7 @@ import java.io.File
 import java.nio.FloatBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 data class MoranDecodeResult(
     val candidates: List<MoranSwipeCandidate>,
@@ -33,7 +34,9 @@ class MoranOnnxEngine(private val appContext: Context) {
         private const val ASSET_DIR = "moran-swipe"
         private const val MODEL_FILENAME = "model.onnx"
         private const val TRIE_FILENAME = "moran_trie.bin"
+        private const val LEXICON_FILENAME = "personal_lexicon.tsv"
         private const val BIAS_PREFS_NAME = "moran_tap_online_bias"
+        private const val SWIPE_BIAS_PREFS_NAME = "moran_swipe_online_bias"
 
         @Volatile
         private var instance: MoranOnnxEngine? = null
@@ -51,6 +54,21 @@ class MoranOnnxEngine(private val appContext: Context) {
 
     private val loading = AtomicBoolean(false)
     val tapBiasTracker = MoranOnlineBiasTracker()
+    val swipeBiasTracker = MoranSwipeBiasTracker()
+    val personalLexicon = MoranPersonalLexicon()
+
+    private class PreviewRequest(
+        val xs: DoubleArray,
+        val ys: DoubleArray,
+        val tsMs: DoubleArray,
+        val keyCenters: DoubleArray,
+        val bucket: TapBiasBucket,
+        val usePersonalAdaptation: Boolean,
+        val onPreview: (String?) -> Unit
+    )
+
+    private val pendingPreview = AtomicReference<PreviewRequest?>(null)
+    private val previewRunning = AtomicBoolean(false)
 
     @Volatile
     private var ortEnv: OrtEnvironment? = null
@@ -73,6 +91,7 @@ class MoranOnnxEngine(private val appContext: Context) {
 
     init {
         loadSavedTapBiases()
+        loadSavedSwipeAdaptations()
     }
 
     val isReady: Boolean
@@ -111,11 +130,167 @@ class MoranOnnxEngine(private val appContext: Context) {
 
     fun resetAdaptiveTapBias() {
         tapBiasTracker.resetAll()
+        swipeBiasTracker.resetAll()
+        personalLexicon.resetAll()
         worker.execute {
             runCatching {
                 appContext.getSharedPreferences(BIAS_PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+                appContext.getSharedPreferences(SWIPE_BIAS_PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+                externalSwipeDir()?.let { File(it, LEXICON_FILENAME) }?.delete()
             }
         }
+    }
+
+    private fun loadSavedSwipeAdaptations() {
+        worker.execute {
+            runCatching {
+                val sp = appContext.getSharedPreferences(SWIPE_BIAS_PREFS_NAME, Context.MODE_PRIVATE)
+                for (b in TapBiasBucket.entries) {
+                    val p = b.name.lowercase()
+                    val cnt = sp.getInt("${p}_cnt", 0)
+                    if (cnt > 0) {
+                        swipeBiasTracker.loadBucket(
+                            b,
+                            SwipeBiasField(
+                                wx0 = sp.getFloat("${p}_wx0", 0f).toDouble(),
+                                wx1 = sp.getFloat("${p}_wx1", 0f).toDouble(),
+                                wx2 = sp.getFloat("${p}_wx2", 0f).toDouble(),
+                                wy0 = sp.getFloat("${p}_wy0", 0f).toDouble(),
+                                wy1 = sp.getFloat("${p}_wy1", 0f).toDouble(),
+                                wy2 = sp.getFloat("${p}_wy2", 0f).toDouble(),
+                                sampleCount = cnt
+                            )
+                        )
+                    }
+                }
+            }
+            runCatching {
+                val dir = externalSwipeDir() ?: return@runCatching
+                val lexFile = File(dir, LEXICON_FILENAME)
+                if (lexFile.isFile && lexFile.length() in 1..200_000L) {
+                    personalLexicon.loadTsv(lexFile.readText(Charsets.UTF_8))
+                }
+            }
+        }
+    }
+
+    /**
+     * 在确认滑行上屏或点选紫边备选胶囊后，静默本地学习个人活词典与三桶滑行 6 参数偏置残差。
+     */
+    fun observeConfirmedSwipe(
+        code: String,
+        isOov: Boolean,
+        isAltSelected: Boolean,
+        bucket: TapBiasBucket,
+        startX: Double,
+        startY: Double,
+        endX: Double,
+        endY: Double,
+        keyCenters: DoubleArray?
+    ) {
+        val shouldSaveLex = if (isAltSelected) {
+            personalLexicon.observeAltSelected(code, isOov)
+        } else {
+            personalLexicon.observeAccepted(code, isOov)
+        }
+        val curTrie = trie
+        val updatedBias = if (curTrie != null && keyCenters != null && keyCenters.size >= 52) {
+            swipeBiasTracker.observeConfirmedSwipe(
+                bucket = bucket,
+                code = code,
+                startX = startX,
+                startY = startY,
+                endX = endX,
+                endY = endY,
+                keyCenters = keyCenters,
+                baseThumbWx = curTrie.thumbWx,
+                baseThumbWy = curTrie.thumbWy
+            )
+        } else {
+            null
+        }
+
+        if (shouldSaveLex || (updatedBias != null && updatedBias.sampleCount % 4 == 0)) {
+            worker.execute {
+                if (shouldSaveLex) {
+                    runCatching {
+                        val dir = externalSwipeDir()
+                        if (dir != null) {
+                            if (!dir.exists()) dir.mkdirs()
+                            File(dir, LEXICON_FILENAME).writeText(personalLexicon.serializeTsv(), Charsets.UTF_8)
+                            personalLexicon.markFlushed()
+                        }
+                    }
+                }
+                if (updatedBias != null && updatedBias.sampleCount % 4 == 0) {
+                    val p = bucket.name.lowercase()
+                    runCatching {
+                        appContext.getSharedPreferences(SWIPE_BIAS_PREFS_NAME, Context.MODE_PRIVATE)
+                            .edit()
+                            .putFloat("${p}_wx0", updatedBias.wx0.toFloat())
+                            .putFloat("${p}_wx1", updatedBias.wx1.toFloat())
+                            .putFloat("${p}_wx2", updatedBias.wx2.toFloat())
+                            .putFloat("${p}_wy0", updatedBias.wy0.toFloat())
+                            .putFloat("${p}_wy1", updatedBias.wy1.toFloat())
+                            .putFloat("${p}_wy2", updatedBias.wy2.toFloat())
+                            .putInt("${p}_cnt", updatedBias.sampleCount)
+                            .apply()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 滑行中途的轻量无积压实时预览解码：若后台正忙则覆盖旧帧，永远只解最新一帧轨迹。
+     */
+    fun decodePreviewAsync(
+        xs: DoubleArray,
+        ys: DoubleArray,
+        tsMs: DoubleArray,
+        keyCenters: DoubleArray,
+        bucket: TapBiasBucket = TapBiasBucket.Full,
+        usePersonalAdaptation: Boolean = true,
+        onPreview: (String?) -> Unit
+    ) {
+        if (!isReady || xs.size < 4) return
+        pendingPreview.set(PreviewRequest(xs, ys, tsMs, keyCenters, bucket, usePersonalAdaptation, onPreview))
+        if (!previewRunning.compareAndSet(false, true)) return
+        worker.execute {
+            try {
+                while (true) {
+                    val req = pendingPreview.getAndSet(null) ?: break
+                    val res = decodeBlocking(
+                        xs = req.xs,
+                        ys = req.ys,
+                        tsMs = req.tsMs,
+                        keyCenters = req.keyCenters,
+                        topK = 1,
+                        enableOpenSyllable = false,
+                        beamWidth = 28,
+                        bucket = req.bucket,
+                        usePersonalAdaptation = req.usePersonalAdaptation
+                    )
+                    val preview = res.candidates.firstOrNull()?.preview
+                    req.onPreview(preview)
+                }
+            } finally {
+                previewRunning.set(false)
+                if (pendingPreview.get() != null) {
+                    val retry = pendingPreview.getAndSet(null)
+                    if (retry != null) {
+                        decodePreviewAsync(
+                            retry.xs, retry.ys, retry.tsMs, retry.keyCenters,
+                            retry.bucket, retry.usePersonalAdaptation, retry.onPreview
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelPendingPreview() {
+        pendingPreview.set(null)
     }
 
     private fun externalSwipeDir(): File? {
@@ -223,10 +398,23 @@ class MoranOnnxEngine(private val appContext: Context) {
         keyCenters: DoubleArray,
         topK: Int = 5,
         enableOpenSyllable: Boolean = true,
+        bucket: TapBiasBucket = TapBiasBucket.Full,
+        usePersonalAdaptation: Boolean = true,
         onResult: (MoranDecodeResult) -> Unit
     ) {
+        pendingPreview.set(null)
         worker.execute {
-            val res = decodeBlocking(xs, ys, tsMs, keyCenters, topK, enableOpenSyllable)
+            val res = decodeBlocking(
+                xs = xs,
+                ys = ys,
+                tsMs = tsMs,
+                keyCenters = keyCenters,
+                topK = topK,
+                enableOpenSyllable = enableOpenSyllable,
+                beamWidth = 64,
+                bucket = bucket,
+                usePersonalAdaptation = usePersonalAdaptation
+            )
             onResult(res)
         }
     }
@@ -237,7 +425,10 @@ class MoranOnnxEngine(private val appContext: Context) {
         tsMs: DoubleArray,
         keyCenters: DoubleArray,
         topK: Int = 5,
-        enableOpenSyllable: Boolean = true
+        enableOpenSyllable: Boolean = true,
+        beamWidth: Int = 64,
+        bucket: TapBiasBucket = TapBiasBucket.Full,
+        usePersonalAdaptation: Boolean = true
     ): MoranDecodeResult {
         if (xs.size < 2 || !ensureLoaded()) {
             return MoranDecodeResult(emptyList(), 0.0, 0.0, 0.0)
@@ -261,6 +452,7 @@ class MoranOnnxEngine(private val appContext: Context) {
         }
         val tInf1 = SystemClock.elapsedRealtimeNanos()
 
+        val extraBias = if (usePersonalAdaptation) swipeBiasTracker.get(bucket) else null
         val cands = curTrie.decode(
             logEmissions = emissions,
             seqLen = MoranSwipeFeatures.SEQ_LEN,
@@ -270,10 +462,13 @@ class MoranOnnxEngine(private val appContext: Context) {
             endX = xs.last(),
             endY = ys.last(),
             keyCenters = keyCenters,
-            beamWidth = 64,
+            beamWidth = beamWidth,
             topK = topK,
             straightness = straightness,
-            enableOpenSyllable = enableOpenSyllable
+            enableOpenSyllable = enableOpenSyllable,
+            personalLexicon = if (usePersonalAdaptation) personalLexicon else null,
+            extraThumbWx = extraBias?.toWxArray(),
+            extraThumbWy = extraBias?.toWyArray()
         )
         val tEnd = SystemClock.elapsedRealtimeNanos()
 

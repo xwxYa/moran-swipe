@@ -20,7 +20,9 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.os.SystemClock
 import android.view.View
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
@@ -49,6 +51,10 @@ class MoranSwipeOverlayView(
 
     private var active = false
     private var fadeStartMs = 0L
+    private var cancelArmed = false
+    private var livePreviewText: String? = null
+    private var lastAnchorX = 0f
+    private var lastAnchorY = 0f
 
     private val trailWindowMs = 380L
     private val fadeDurationMs = 190L
@@ -64,6 +70,22 @@ class MoranSwipeOverlayView(
         style = Paint.Style.FILL
     }
 
+    private val previewBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+
+    private val previewStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.25f * density
+    }
+
+    private val previewTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 15f * density
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT_BOLD
+    }
+
+    private val previewRect = RectF()
     private val ribbonPath = Path()
     private val glowPath = Path()
 
@@ -74,16 +96,27 @@ class MoranSwipeOverlayView(
     }
 
     fun startTrail(x: Float, y: Float) {
-        if (stylePref.getValue() == SwipeTrailStyle.Hidden) return
         rawPoints.clear()
-        rawPoints.add(TrailPt(x, y, SystemClock.uptimeMillis()))
+        lastAnchorX = x
+        lastAnchorY = y
+        cancelArmed = false
+        livePreviewText = null
         active = true
         fadeStartMs = 0L
+        if (stylePref.getValue() != SwipeTrailStyle.Hidden) {
+            rawPoints.add(TrailPt(x, y, SystemClock.uptimeMillis()))
+        }
         invalidate()
     }
 
     fun appendPoint(x: Float, y: Float) {
-        if (!active || stylePref.getValue() == SwipeTrailStyle.Hidden) return
+        if (!active) return
+        lastAnchorX = x
+        lastAnchorY = y
+        if (stylePref.getValue() == SwipeTrailStyle.Hidden) {
+            if (cancelArmed || !livePreviewText.isNullOrEmpty()) invalidate()
+            return
+        }
         val now = SystemClock.uptimeMillis()
         if (rawPoints.isNotEmpty()) {
             val last = rawPoints[rawPoints.size - 1]
@@ -97,15 +130,32 @@ class MoranSwipeOverlayView(
         invalidate()
     }
 
+    fun setCancelArmed(armed: Boolean) {
+        if (cancelArmed == armed) return
+        cancelArmed = armed
+        invalidate()
+    }
+
+    fun setLivePreview(text: String?) {
+        val clean = text?.takeIf { it.isNotBlank() }
+        if (livePreviewText == clean) return
+        livePreviewText = clean
+        invalidate()
+    }
+
     fun finishTrail() {
         if (!active) return
         active = false
+        cancelArmed = false
+        livePreviewText = null
         fadeStartMs = SystemClock.uptimeMillis()
         invalidate()
     }
 
     fun clearTrail() {
         active = false
+        cancelArmed = false
+        livePreviewText = null
         fadeStartMs = 0L
         rawPoints.clear()
         invalidate()
@@ -130,14 +180,21 @@ class MoranSwipeOverlayView(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val style = stylePref.getValue()
-        if (style == SwipeTrailStyle.Hidden || rawPoints.size < 2) return
+        val shouldDrawPreview = active && (cancelArmed || !livePreviewText.isNullOrEmpty())
+        if (style == SwipeTrailStyle.Hidden || rawPoints.size < 2) {
+            if (shouldDrawPreview) drawPreviewPill(canvas)
+            return
+        }
 
         val now = SystemClock.uptimeMillis()
         val globalAlpha: Float
         val refTimeMs: Long
         if (active) {
             pruneExpired(now)
-            if (rawPoints.size < 2) return
+            if (rawPoints.size < 2) {
+                if (shouldDrawPreview) drawPreviewPill(canvas)
+                return
+            }
             globalAlpha = 1f
             refTimeMs = now
         } else {
@@ -155,6 +212,7 @@ class MoranSwipeOverlayView(
         val count = buildSmoothedCurve(refTimeMs)
         if (count < 2) {
             if (!active) rawPoints.clear()
+            if (shouldDrawPreview) drawPreviewPill(canvas)
             return
         }
 
@@ -163,7 +221,13 @@ class MoranSwipeOverlayView(
         val headColor: Int
         val drawGlow: Boolean
 
-        when (style) {
+        if (cancelArmed && active) {
+            maxHalfW = 2.5f * density
+            val muted = 0x9E9E9E
+            tailColor = muted
+            headColor = (165 shl 24) or muted
+            drawGlow = false
+        } else when (style) {
             SwipeTrailStyle.ThemeRibbon -> {
                 maxHalfW = 3.0f * density
                 val base = theme.accentKeyBackgroundColor and 0x00FFFFFF
@@ -257,11 +321,47 @@ class MoranSwipeOverlayView(
             setColor = { fillPaint.color = it }
         )
         canvas.drawPath(ribbonPath, fillPaint)
+        if (shouldDrawPreview) {
+            drawPreviewPill(canvas)
+        }
 
         // 持续刷新以驱动流星彗尾自然收回与抬手淡出（手指久停已全消时停止空转）
         if (!active || smoothAge[count - 1] > 0.01f) {
             postInvalidateOnAnimation()
         }
+    }
+
+    private fun drawPreviewPill(canvas: Canvas) {
+        val label = if (cancelArmed) "× 松手取消" else (livePreviewText ?: return)
+        val padH = 12f * density
+        val pillH = 30f * density
+        val textW = previewTextPaint.measureText(label)
+        val pillW = max(56f * density, textW + padH * 2f)
+
+        val viewW = width.toFloat().coerceAtLeast(pillW + 8f * density)
+        val margin = 6f * density
+        val cx = lastAnchorX.coerceIn(pillW * 0.5f + margin, viewW - pillW * 0.5f - margin)
+        val cy = max(pillH * 0.5f + 4f * density, min(lastAnchorY - 56f * density, pillH * 0.5f + 12f * density))
+
+        previewRect.set(cx - pillW * 0.5f, cy - pillH * 0.5f, cx + pillW * 0.5f, cy + pillH * 0.5f)
+        val corner = pillH * 0.5f
+
+        val bgRgb = theme.popupBackgroundColor and 0x00FFFFFF
+        previewBgPaint.color = (232 shl 24) or bgRgb
+        if (cancelArmed) {
+            previewStrokePaint.color = 0xDDE53935.toInt()
+            previewTextPaint.color = 0xFFE53935.toInt()
+        } else {
+            val accentRgb = theme.accentKeyBackgroundColor and 0x00FFFFFF
+            previewStrokePaint.color = (185 shl 24) or accentRgb
+            previewTextPaint.color = theme.popupTextColor
+        }
+
+        canvas.drawRoundRect(previewRect, corner, corner, previewBgPaint)
+        canvas.drawRoundRect(previewRect, corner, corner, previewStrokePaint)
+        val fm = previewTextPaint.fontMetrics
+        val baseline = cy - (fm.ascent + fm.descent) * 0.5f
+        canvas.drawText(label, cx, baseline, previewTextPaint)
     }
 
     private fun buildSmoothedCurve(refTimeMs: Long): Int {

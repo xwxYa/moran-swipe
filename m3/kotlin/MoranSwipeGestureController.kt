@@ -41,13 +41,20 @@ class MoranSwipeGestureController(
     private val context: Context,
     private val keyboardRoot: ViewGroup,
     private val onDispatchNativeTouch: (MotionEvent) -> Boolean,
-    private val onSwipeDecoded: (List<MoranSwipeCandidate>, MoranSwipeTrace?) -> Unit
+    private val onSwipeDecoded: (
+        List<MoranSwipeCandidate>,
+        MoranSwipeTrace?,
+        MoranSwipeCoordinator.PendingAdaptMeta?
+    ) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     val engine: MoranOnnxEngine by lazy { MoranOnnxEngine.getInstance(context) }
 
     var enabled: Boolean = true
     var openSyllableEnabled: Boolean = true
+    var livePreviewEnabled: Boolean = true
+    var personalAdaptEnabled: Boolean = true
+    var cancelAboveTopEnabled: Boolean = true
     var captureTrace: Boolean = false
     var tapHeatmapStrength: TapHeatmapStrength = TapHeatmapStrength.Standard
     var tapAdaptiveBiasEnabled: Boolean = true
@@ -73,6 +80,9 @@ class MoranSwipeGestureController(
 
     private var tracking = false
     private var swiping = false
+    private var cancelArmed = false
+    private var swipeSeqId = 0L
+    private var lastPreviewAtMs = 0L
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var startX = 0f
     private var startY = 0f
@@ -385,6 +395,9 @@ class MoranSwipeGestureController(
                         val threshold = max(avgKeyWidth * 0.58f, 18f * density)
                         if (dist >= threshold) {
                             swiping = true
+                            cancelArmed = false
+                            swipeSeqId++
+                            lastPreviewAtMs = 0L
                             val cancelEv = MotionEvent.obtain(ev).apply {
                                 action = MotionEvent.ACTION_CANCEL
                                 if (tapShiftActive) offsetLocation(tapShiftX, tapShiftY)
@@ -411,6 +424,7 @@ class MoranSwipeGestureController(
                     return false
                 } else {
                     overlayView?.appendPoint(curX, curY)
+                    updateCancelAndLivePreview(curY, ev.eventTime)
                     return true
                 }
             }
@@ -424,6 +438,16 @@ class MoranSwipeGestureController(
                 if (swiping) {
                     val endX = ev.getX(actIdx)
                     val endY = ev.getY(actIdx)
+                    val cancelled = cancelArmed || (
+                        cancelAboveTopEnabled && avgKeyHeight > 1f && endY < alphaTop - avgKeyHeight * 0.72f
+                    )
+                    swipeSeqId++
+                    engine.cancelPendingPreview()
+                    if (cancelled) {
+                        overlayView?.clearTrail()
+                        resetTracking()
+                        return true
+                    }
                     appendRawPoint(endX, endY, ev.eventTime.toDouble())
                     overlayView?.appendPoint(endX, endY)
                     overlayView?.finishTrail()
@@ -534,6 +558,57 @@ class MoranSwipeGestureController(
         rawT.add(tMs)
     }
 
+    private fun updateCancelAndLivePreview(curY: Float, eventTimeMs: Long) {
+        if (!geometryReady || avgKeyHeight <= 1f || alphaWidth <= 1f || alphaHeight <= 1f) return
+        if (cancelAboveTopEnabled) {
+            val enterCancelY = alphaTop - avgKeyHeight * 0.72f
+            val exitCancelY = alphaTop - avgKeyHeight * 0.35f
+            if (!cancelArmed && curY < enterCancelY) {
+                cancelArmed = true
+                engine.cancelPendingPreview()
+                overlayView?.setCancelArmed(true)
+                overlayView?.setLivePreview(null)
+                return
+            } else if (cancelArmed && curY > exitCancelY) {
+                cancelArmed = false
+                overlayView?.setCancelArmed(false)
+            }
+        }
+        if (cancelArmed) return
+        if (!livePreviewEnabled || isPasswordSuspended || isAsciiMode) return
+        val n = rawX.size
+        if (n < 6 || eventTimeMs - lastPreviewAtMs < 110L) return
+        lastPreviewAtMs = eventTimeMs
+
+        val seq = swipeSeqId
+        val xs = DoubleArray(n)
+        val ys = DoubleArray(n)
+        val ts = DoubleArray(n)
+        val t0 = rawT[0]
+        for (i in 0 until n) {
+            xs[i] = ((rawX[i] - alphaLeft) / alphaWidth).toDouble()
+            ys[i] = ((rawY[i] - alphaTop) / alphaHeight).toDouble()
+            ts[i] = max(0.0, rawT[i] - t0)
+        }
+        val kcSnapshot = normalizedKeyCenters.copyOf()
+        val bucket = oneHandedBucketProvider?.invoke() ?: TapBiasBucket.Full
+        val useAdapt = personalAdaptEnabled && !isPasswordSuspended && !isAsciiMode
+        engine.decodePreviewAsync(
+            xs = xs,
+            ys = ys,
+            tsMs = ts,
+            keyCenters = kcSnapshot,
+            bucket = bucket,
+            usePersonalAdaptation = useAdapt
+        ) { preview ->
+            mainHandler.post {
+                if (swiping && !cancelArmed && swipeSeqId == seq) {
+                    overlayView?.setLivePreview(preview)
+                }
+            }
+        }
+    }
+
     private fun submitDecode() {
         if (!geometryReady || rawX.size < 2 || alphaWidth <= 1f || alphaHeight <= 1f) return
 
@@ -548,6 +623,8 @@ class MoranSwipeGestureController(
             ts[i] = max(0.0, rawT[i] - t0)
         }
         val kcSnapshot = normalizedKeyCenters.copyOf()
+        val bucket = oneHandedBucketProvider?.invoke() ?: TapBiasBucket.Full
+        val useAdapt = personalAdaptEnabled && !isPasswordSuspended && !isAsciiMode
         val traceSnapshot = if (captureTrace && !isPasswordSuspended && !isAsciiMode) {
             MoranSwipeTrace(
                 xs = xs.copyOf(),
@@ -559,23 +636,43 @@ class MoranSwipeGestureController(
         } else {
             null
         }
+        val adaptMeta = if (useAdapt) {
+            MoranSwipeCoordinator.PendingAdaptMeta(
+                startX = xs.first(),
+                startY = ys.first(),
+                endX = xs.last(),
+                endY = ys.last(),
+                keyCenters = kcSnapshot.copyOf(),
+                bucket = bucket
+            )
+        } else {
+            null
+        }
 
         engine.decodeAsync(
             xs, ys, ts, kcSnapshot,
             topK = 5,
-            enableOpenSyllable = openSyllableEnabled
+            enableOpenSyllable = openSyllableEnabled,
+            bucket = bucket,
+            usePersonalAdaptation = useAdapt
         ) { res ->
             if (res.candidates.isNotEmpty()) {
                 mainHandler.post {
-                    onSwipeDecoded(res.candidates, traceSnapshot)
+                    onSwipeDecoded(res.candidates, traceSnapshot, adaptMeta)
                 }
             }
         }
     }
 
     private fun resetTracking() {
+        if (swiping) {
+            swipeSeqId++
+            engine.cancelPendingPreview()
+        }
         tracking = false
         swiping = false
+        cancelArmed = false
+        lastPreviewAtMs = 0L
         activePointerId = MotionEvent.INVALID_POINTER_ID
         tapShiftActive = false
         tapShiftX = 0f

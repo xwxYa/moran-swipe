@@ -19,12 +19,24 @@ class MoranSwipeCoordinator {
         val preview: String
     )
 
+    data class PendingAdaptMeta(
+        val startX: Double,
+        val startY: Double,
+        val endX: Double,
+        val endY: Double,
+        val keyCenters: DoubleArray,
+        val bucket: TapBiasBucket
+    )
+
     private var candidates: List<MoranSwipeCandidate> = emptyList()
     private var activeIndex: Int = -1
     private var dirtyByManualTap: Boolean = false
+    private var selectedAltInSession: Boolean = false
+    private var pendingAdaptMeta: PendingAdaptMeta? = null
     private var suppressEmptyUntilNs: Long = 0L
 
     var onAlternativesChanged: ((List<AltChip>) -> Unit)? = null
+    var onSwipeConfirmed: ((code: String, isOov: Boolean, isAltSelected: Boolean, meta: PendingAdaptMeta?) -> Unit)? = null
 
     fun hasActivePureSwipe(): Boolean =
         candidates.isNotEmpty() && activeIndex in candidates.indices && !dirtyByManualTap
@@ -40,17 +52,55 @@ class MoranSwipeCoordinator {
         suppressEmptyUntilNs = System.nanoTime() + windowMs * 1_000_000L
     }
 
-    /** 来自 KawaiiBar 的异步 PreeditEmpty 通知：忽略切换期回波，真实清空时才清理状态并返回 true。 */
+    private fun confirmPendingIfAny() {
+        val idx = activeIndex
+        if (idx !in candidates.indices) {
+            pendingAdaptMeta = null
+            selectedAltInSession = false
+            return
+        }
+        val meta = pendingAdaptMeta
+        if (meta != null) {
+            val cand = candidates[idx]
+            val isOov = cand.code.length >= 4 && (cand.flags and MoranBinaryTrie.FLAG_SYLLABLE) != 0
+            val wasAlt = selectedAltInSession
+            pendingAdaptMeta = null
+            selectedAltInSession = false
+            onSwipeConfirmed?.invoke(cand.code, isOov, wasAlt, meta)
+        } else {
+            selectedAltInSession = false
+        }
+    }
+
+    /** 确认当前挂起滑行已正常上屏（例如按空格/回车/标点/非字母键）并清理状态。 */
+    fun onConfirmedCommit() {
+        confirmPendingIfAny()
+        clear()
+    }
+
+    /** 仅丢弃本次待学习元数据（例如滑完又逐字退格修改），避免脏轨迹污染自适应。 */
+    fun discardPendingAdaptation() {
+        pendingAdaptMeta = null
+        selectedAltInSession = false
+    }
+
+    /** 来自 KawaiiBar 的异步 PreeditEmpty 通知：忽略切换期回波，真实清空时确认上屏并清理状态。 */
     fun onPreeditBecameEmpty(): Boolean {
         if (System.nanoTime() < suppressEmptyUntilNs) {
             return false
         }
+        confirmPendingIfAny()
         clear()
         return true
     }
 
     /** 记录新一次滑行解码结果并返回应当送入 Rime 的 Top-1 编码。 */
-    fun onSwipeDecoded(decoded: List<MoranSwipeCandidate>): String? {
+    fun onSwipeDecoded(
+        decoded: List<MoranSwipeCandidate>,
+        adaptMeta: PendingAdaptMeta? = null
+    ): String? {
+        // 连续滑行时先自动结算上一词的确认学习
+        confirmPendingIfAny()
         if (decoded.isEmpty()) {
             clear()
             return null
@@ -58,6 +108,8 @@ class MoranSwipeCoordinator {
         candidates = decoded.take(5)
         activeIndex = 0
         dirtyByManualTap = false
+        selectedAltInSession = false
+        pendingAdaptMeta = adaptMeta
         markProgrammaticTransition()
         emitAlternatives()
         return candidates[0].code
@@ -70,6 +122,7 @@ class MoranSwipeCoordinator {
         }
         activeIndex = candidateIndex
         dirtyByManualTap = false
+        selectedAltInSession = true
         markProgrammaticTransition()
         emitAlternatives()
         return candidates[activeIndex].code
@@ -96,13 +149,16 @@ class MoranSwipeCoordinator {
         altCode: String,
         altPreview: String
     ) {
+        confirmPendingIfAny()
         candidates = listOf(
             MoranSwipeCandidate(activeCode, activePreview, 0.0, 0.0, 0),
             MoranSwipeCandidate(altCode, altPreview, -1.0, -1.0, 0)
         )
         activeIndex = 0
-        // 标记为手动编辑态，退格保持逐字删除，不误触发滑行整词撤销
+        // 标记为手动编辑态，退格保持逐字删除，且绝不写入滑行偏置学习
         dirtyByManualTap = true
+        pendingAdaptMeta = null
+        selectedAltInSession = false
         markProgrammaticTransition()
         emitAlternatives()
     }
@@ -112,6 +168,7 @@ class MoranSwipeCoordinator {
      */
     fun consumeBackspaceWholeUndo(isPreeditNonEmpty: Boolean): Boolean {
         if (hasActivePureSwipe() && isPreeditNonEmpty) {
+            discardPendingAdaptation()
             clear()
             // 保护紧随 reset() 而来的异步 PreeditEmpty 通知，避免误冲刷采样器待补打状态
             markProgrammaticTransition(300L)
@@ -121,6 +178,8 @@ class MoranSwipeCoordinator {
     }
 
     fun clear() {
+        pendingAdaptMeta = null
+        selectedAltInSession = false
         if (candidates.isNotEmpty() || activeIndex != -1) {
             candidates = emptyList()
             activeIndex = -1
