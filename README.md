@@ -46,28 +46,60 @@
 - `moran_trie.bin`：中文魔然前缀树。
 - `en_trie.bin`：离线英文前缀树（可选）。
 
-## 本地采样与个人微调
+## 模型与训练
 
-在「虚拟键盘 → 本地滑行与点按训练采样」手动开启（默认关闭、无网络权限、英文与密码框停录、50 MB 滚动清理，设置页可一键清空）。仅记录归一化坐标、键帽尺寸与选词反馈，用于本地重训个人模型或重拟合拇指偏置树：
+### 架构设计
+
+`MoranSqueezeV7` 以 64 帧 × 48 维平移不变运动学特征为输入，输出 27 维 CTC 对数概率（26 字母 + blank）。主干放弃传统 Conformer 的 `1×1 Conv1d`，改为通道末位（`[B, T, C]`）纯 `Linear` 投影配合 `64 → 32 → 64` 亚像素时间沙漏下采样与还原，部署时仅对 `MatMul / Gemm` 执行动态 INT8 量化，彻底绕开 ARM64 CPU 上耗时偏高的 `ConvInteger` 算子。最终 `1.99M` 参数模型体积压至 `2.08 MB`，单线程 CPU p50 由 `5.67 ms` 降至 `1.44 ms`（`3.9×`）。
+
+### 两阶段训练
+
+| 阶段 | 数据构成 | 核心目标与策略 | 产物 |
+| :--- | :--- | :--- | :--- |
+| **Stage 1** 通用底座 | 26 万条公开 FUTO 轨迹 + 4.5 万魔然词库与 9.5 万简写合成轨迹 | 冻结 `v3 Pro FP32` 教师全帧级 KL 蒸馏 + `InterCTC` 联合预训练，不含任何个人数据 | `moran_v7_pro_base_fp32.onnx` (`7.65 MB`) |
+| **Stage 2A** 分布适配 | 本地真手轨迹 + FUTO / 魔然合成回放 | 从无损 FP32 底座直读权重（避免多轮微调套娃遗忘）；真手低 KL 吸收、回放高 KL 锚定；启用 `--public-debiased` 时按宽度分桶做 2×2 精确逆畸变归零，并以 `50% 中立 / 25% 左手 / 25% 右手` 对称增强 | 个人或去偏公版权重 |
+| **Stage 2B** 序列判别 | 全量训练集在线扫描挖掘的 Top-4 竞争码组 | 对齐前缀树真实静态先验（词频、标志位、起终点几何惩罚）构造组内 margin 对比损失 + 锚定 KL，按盲测指标只升不降留优 | `moran_v7_*_int8.onnx` (`2.08 MB`) |
+
+### 本地采样与个人微调
+
+在「虚拟键盘 → 本地滑行与点按训练采样」手动开启（默认关闭、无网络权限、英文与密码框停录、50 MB 滚动清理，设置页可一键清空）。仅记录归一化坐标、键帽尺寸与选词反馈。
+
+直接基于 [Releases](https://github.com/xwxYa/moran-swipe/releases/latest) 中的零个人数据无损底座 `moran_v7_pro_base_fp32.onnx` 微调个人模型：
 
 ```bash
-# 拉取并清洗采样数据（切分 20% 隔离盲测集）
+# 1. 拉取手机采样并执行五道门神清洗（默认输出至 data/recordings/cleaned_v4，自动按会话隔离 20% 盲测集）
 adb pull /sdcard/Android/data/org.fcitx.fcitx5.android.moran/files/moran-swipe/telemetry/ data/recordings/telemetry_device/
-python m2/clean_telemetry_v4.py
+python m2/clean_telemetry_v4.py \
+  --trie m3/assets/moran_trie.bin \
+  --teacher-onnx models/v7_public/moran_v7_public_pro_deploy_int8.onnx \
+  --deploy-tiny-onnx models/v7_public/moran_v7_public_pro_deploy_int8.onnx
 python -m unittest discover -s m2 -p "test_*.py" -v
 
-# 微调 v7 模型（支持 --init-fp32-onnx 接续无损底座、--public-debiased 去偏、--disc-epochs 开启 Phase 2B）
+# 2. Stage 2 微调（--fast-futo-replay 仅使用轻量 FUTO dev/test 回放；构建去偏公版时追加 --public-debiased）
 python m2/train_moran_v7.py --stage finetune --arch pro \
   --init-fp32-onnx models/v7_base/moran_v7_pro_base_fp32.onnx \
-  --train-jsonl data/recordings/cleaned_v6/personal_train_v4.jsonl \
-  --blind-jsonl data/recordings/cleaned_v6/personal_blind_test_v4.jsonl \
-  --meta-json data/recordings/cleaned_v6/clean_report_v4.json \
-  --upstream-dir data/upstream --trie m3/assets/moran_trie.bin \
+  --fast-futo-replay --futo-cache data/futo_cache \
+  --train-jsonl data/recordings/cleaned_v4/personal_train_v4.jsonl \
+  --blind-jsonl data/recordings/cleaned_v4/personal_blind_test_v4.jsonl \
+  --meta-json data/recordings/cleaned_v4/clean_report_v4.json \
+  --upstream-dir <your-rime-data-dir> --trie m3/assets/moran_trie.bin \
   --out-dir models/v7 --out-prefix moran_v7_pro_deploy --epochs 16 --disc-epochs 4
 
-# 重编个人前缀树并热推到手机
-python m3/build_trie_v3.py --upstream <your-rime-data-dir> --summary data/recordings/cleaned_v6/clean_report_v4.json --out m3/assets/moran_trie.bin
-python m3/sync_moran_rime_to_device.py --assets-only --model models/v7_public/moran_v7_public_pro_deploy_int8.onnx --trie m3/assets/moran_trie.bin
+# 3. 按个人采样重拟合前缀树并将新模型热推至手机（零重编 APK）
+python m3/build_trie_v3.py --upstream <your-rime-data-dir> --summary data/recordings/cleaned_v4/clean_report_v4.json --out m3/assets/moran_trie.bin
+python m3/sync_moran_rime_to_device.py --assets-only --model models/v7/moran_v7_pro_deploy_int8.onnx --trie m3/assets/moran_trie.bin
+```
+
+如需从零复现 Stage 1 通用底座（需先通过 `m2/train_moran_v3.py` 备妥 FP32 教师模型并缓存 FUTO 数据集）：
+
+```bash
+python m2/train_moran_v7.py --stage base --arch pro \
+  --teacher-fp32 models/v3/moran_v3_pro_fp32.onnx \
+  --futo-cache data/futo_cache --futo-target 260000 \
+  --blind-jsonl data/recordings/cleaned_v4/personal_blind_test_v4.jsonl \
+  --meta-json data/recordings/cleaned_v4/clean_report_v4.json \
+  --upstream-dir <your-rime-data-dir> --trie m3/assets/moran_trie_public.bin \
+  --out-dir models/v7_base --out-prefix moran_v7_pro_base --epochs 24 --inter-ctc-weight 0.25
 ```
 
 ## 编译
