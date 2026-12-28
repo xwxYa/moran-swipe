@@ -28,15 +28,30 @@ class MoranSwipeCoordinator {
         val bucket: TapBiasBucket
     )
 
+    data class EnglishCandidateBarState(
+        val words: List<String>,
+        val activeIndex: Int
+    )
+
     private var candidates: List<MoranSwipeCandidate> = emptyList()
     private var activeIndex: Int = -1
     private var dirtyByManualTap: Boolean = false
     private var selectedAltInSession: Boolean = false
     private var pendingAdaptMeta: PendingAdaptMeta? = null
+    private var englishWords: List<String> = emptyList()
+    private var englishActiveIndex: Int = -1
+    private var lastEnglishLeadingSpace: Boolean = false
+    private var lastEnglishCommitLen: Int = 0
     private var suppressEmptyUntilNs: Long = 0L
 
     var onAlternativesChanged: ((List<AltChip>) -> Unit)? = null
     var onSwipeConfirmed: ((code: String, isOov: Boolean, isAltSelected: Boolean, meta: PendingAdaptMeta?) -> Unit)? = null
+    var onLivePreviewChanged: ((text: String?, cancelArmed: Boolean) -> Unit)? = null
+    var onEnglishCandidatesChanged: ((EnglishCandidateBarState?) -> Unit)? = null
+
+    fun emitLivePreview(text: String?, cancelArmed: Boolean) {
+        onLivePreviewChanged?.invoke(text, cancelArmed)
+    }
 
     fun hasActivePureSwipe(): Boolean =
         candidates.isNotEmpty() && activeIndex in candidates.indices && !dirtyByManualTap
@@ -101,6 +116,7 @@ class MoranSwipeCoordinator {
     ): String? {
         // 连续滑行时先自动结算上一词的确认学习
         confirmPendingIfAny()
+        clearEnglishUndo()
         if (decoded.isEmpty()) {
             clear()
             return null
@@ -150,6 +166,7 @@ class MoranSwipeCoordinator {
         altPreview: String
     ) {
         confirmPendingIfAny()
+        clearEnglishUndo()
         candidates = listOf(
             MoranSwipeCandidate(activeCode, activePreview, 0.0, 0.0, 0),
             MoranSwipeCandidate(altCode, altPreview, -1.0, -1.0, 0)
@@ -177,9 +194,85 @@ class MoranSwipeCoordinator {
         return false
     }
 
+    /** 记录最近一次英文滑行直接上屏的候选列表与长度，供顶栏一键替换与退格整词撤销。 */
+    fun recordEnglishCommit(
+        committedLen: Int,
+        words: List<String> = emptyList(),
+        activeIdx: Int = 0,
+        leadingSpace: Boolean = false
+    ) {
+        clear()
+        val dedup = words.filter { it.isNotBlank() }.distinct().take(4)
+        lastEnglishCommitLen = committedLen.coerceAtLeast(0)
+        lastEnglishLeadingSpace = leadingSpace
+        if (dedup.size >= 2 && activeIdx in dedup.indices && lastEnglishCommitLen > 0) {
+            englishWords = dedup
+            englishActiveIndex = activeIdx
+            onEnglishCandidatesChanged?.invoke(EnglishCandidateBarState(dedup, activeIdx))
+        } else {
+            englishWords = emptyList()
+            englishActiveIndex = -1
+            onEnglishCandidatesChanged?.invoke(null)
+        }
+    }
+
+    /**
+     * 用户点击顶栏英文候选词（Gboard 同款点击即定选并立刻收起顶栏）：
+     * - 点击备选词：返回 (需删除的旧字符数, 应写入的新字符串) 原地替换，更新退格整词长度，同时立刻收起顶栏；
+     * - 点击当前已高亮的首选词：确认保留当前词并立刻收起顶栏，返回 null 无需重复改字。
+     */
+    fun prepareEnglishReplacement(targetIndex: Int): Pair<Int, String>? {
+        if (targetIndex !in englishWords.indices || lastEnglishCommitLen <= 0) {
+            clearEnglishCandidateBarOnly()
+            return null
+        }
+        val isSame = targetIndex == englishActiveIndex
+        val oldLen = lastEnglishCommitLen
+        val newWord = englishWords[targetIndex]
+        val newText = if (lastEnglishLeadingSpace) " $newWord" else newWord
+        // 无论选了首选还是备选，点击后立即收起候选条归还清爽工具栏（同时保留退格一键整词撤销）
+        clearEnglishCandidateBarOnly()
+        if (isSame) {
+            return null
+        }
+        lastEnglishCommitLen = newText.length
+        return Pair(oldLen, newText)
+    }
+
+    private fun clearEnglishCandidateBarOnly() {
+        val hadBar = englishWords.isNotEmpty()
+        englishWords = emptyList()
+        englishActiveIndex = -1
+        if (hadBar) {
+            onEnglishCandidatesChanged?.invoke(null)
+        }
+    }
+
+    /** 若刚滑完英文紧接着按退格，返回应删除的整词字符数并清零、收起顶栏英文条；否则返回 0。 */
+    fun consumeEnglishBackspaceUndo(): Int {
+        val len = lastEnglishCommitLen
+        if (len > 0) {
+            clearEnglishUndo()
+            return len
+        }
+        return 0
+    }
+
+    fun clearEnglishUndo() {
+        val hadBar = englishWords.isNotEmpty()
+        englishWords = emptyList()
+        englishActiveIndex = -1
+        lastEnglishLeadingSpace = false
+        lastEnglishCommitLen = 0
+        if (hadBar) {
+            onEnglishCandidatesChanged?.invoke(null)
+        }
+    }
+
     fun clear() {
         pendingAdaptMeta = null
         selectedAltInSession = false
+        clearEnglishUndo()
         if (candidates.isNotEmpty() || activeIndex != -1) {
             candidates = emptyList()
             activeIndex = -1

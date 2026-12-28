@@ -376,7 +376,130 @@ class MoranBinaryTrie private constructor(
     }
 
     /**
-     * 对 [seqLen * vocabSize] 行主序对数发射概率执行 Trie 掩码 CTC Beam Search + 2D 畸变场软重排 + 双轨门控开放双拼。
+     * 离线英文门控无词典自由拼写副轨（Open English Free-Swipe）：
+     * 轻量 26 字母 CTC Beam Search（beamWidth=14），用于接住词表外的新词、专有名词与变量名（如 myvar / cin）。
+     */
+    private fun decodeOpenEnglishBeam(
+        logEmissions: FloatArray,
+        seqLen: Int,
+        vocabSize: Int,
+        beamWidth: Int = 14,
+        topKCharsPerStep: Int = 5
+    ): List<Pair<String, Double>> {
+        val blankIdx = vocabSize - 1
+        var beams = HashMap<String, OpenBeamState>(beamWidth * 2)
+        beams[""] = OpenBeamState(0.0, NEG_INF, -1)
+
+        val order = IntArray(26)
+        val activeCharIdx = IntArray(26)
+        val activeCharLp = DoubleArray(26)
+
+        for (t in 0 until seqLen) {
+            val frameOff = t * vocabSize
+            val lpBlank = logEmissions[frameOff + blankIdx].toDouble()
+            if (lpBlank > -0.015) {
+                for (st in beams.values) {
+                    val pTotal = logAddExp(st.pb, st.pnb)
+                    st.pb = pTotal + lpBlank
+                    st.pnb = NEG_INF
+                }
+                continue
+            }
+
+            for (c in 0 until 26) order[c] = c
+            for (i in 1 until 26) {
+                val cur = order[i]
+                val curScore = logEmissions[frameOff + cur]
+                var j = i - 1
+                while (j >= 0 && logEmissions[frameOff + order[j]] < curScore) {
+                    order[j + 1] = order[j]
+                    j--
+                }
+                order[j + 1] = cur
+            }
+            val kLim = min(topKCharsPerStep, 26)
+            val maxL = logEmissions[frameOff + order[0]].toDouble()
+            var nActive = 0
+            for (i in 0 until kLim) {
+                val c = order[i]
+                val lp = logEmissions[frameOff + c].toDouble()
+                if (lp >= maxL - 7.5) {
+                    activeCharIdx[nActive] = c
+                    activeCharLp[nActive] = lp
+                    nActive++
+                }
+            }
+
+            val nextBeams = HashMap<String, OpenBeamState>(beams.size * 3 + 16)
+            fun addState(codeStr: String, isBlank: Boolean, v: Double, lastC: Int) {
+                val st = nextBeams[codeStr]
+                if (st == null) {
+                    nextBeams[codeStr] = if (isBlank) {
+                        OpenBeamState(v, NEG_INF, lastC)
+                    } else {
+                        OpenBeamState(NEG_INF, v, lastC)
+                    }
+                } else {
+                    if (isBlank) st.pb = logAddExp(st.pb, v) else st.pnb = logAddExp(st.pnb, v)
+                }
+            }
+
+            for ((codeStr, st) in beams) {
+                val pb = st.pb
+                val pnb = st.pnb
+                val lastC = st.lastC
+                val pTotal = logAddExp(pb, pnb)
+                val clen = codeStr.length
+
+                addState(codeStr, true, pTotal + lpBlank, lastC)
+                if (lastC >= 0 && pnb > NEG_INF * 0.5) {
+                    addState(codeStr, false, pnb + logEmissions[frameOff + lastC].toDouble(), lastC)
+                }
+                if (clen >= 16) continue
+                for (ai in 0 until nActive) {
+                    val cIdx = activeCharIdx[ai]
+                    val lpC = activeCharLp[ai]
+                    if (cIdx == lastC) {
+                        // 禁止三连同字母乱码（如 eee / zzz）
+                        if (pb > NEG_INF * 0.5 && !(clen >= 2 && codeStr[clen - 2] == LETTERS[cIdx])) {
+                            addState(codeStr + LETTERS[cIdx], false, pb + lpC, cIdx)
+                        }
+                    } else {
+                        addState(codeStr + LETTERS[cIdx], false, pTotal + lpC, cIdx)
+                    }
+                }
+            }
+
+            if (nextBeams.size > beamWidth) {
+                val scored = ArrayList<Pair<Double, Map.Entry<String, OpenBeamState>>>(nextBeams.size)
+                for (entry in nextBeams.entries) {
+                    scored.add(logAddExp(entry.value.pb, entry.value.pnb) to entry)
+                }
+                scored.sortByDescending { it.first }
+                val pruned = HashMap<String, OpenBeamState>(beamWidth * 2)
+                for (i in 0 until beamWidth) {
+                    val e = scored[i].second
+                    pruned[e.key] = e.value
+                }
+                beams = pruned
+            } else {
+                beams = nextBeams
+            }
+        }
+
+        val out = ArrayList<Pair<String, Double>>(8)
+        for ((codeStr, st) in beams) {
+            if (codeStr.length >= 3) {
+                val sc = logAddExp(st.pb, st.pnb)
+                if (sc > NEG_INF * 0.5) out.add(codeStr to sc)
+            }
+        }
+        out.sortByDescending { it.second }
+        return if (out.size > 4) out.subList(0, 4) else out
+    }
+
+    /**
+     * 对 [seqLen * vocabSize] 行主序对数发射概率执行 Trie 掩码 CTC Beam Search + 2D 畸变场软重排 + 双轨门控开放双拼/开放英文。
      */
     fun decode(
         logEmissions: FloatArray,
@@ -401,7 +524,8 @@ class MoranBinaryTrie private constructor(
         openTop1CtcMargin: Double = 1.5,
         personalLexicon: MoranPersonalLexicon? = null,
         extraThumbWx: DoubleArray? = null,
-        extraThumbWy: DoubleArray? = null
+        extraThumbWy: DoubleArray? = null,
+        enableOpenEnglish: Boolean = false
     ): List<MoranSwipeCandidate> {
         val blankIdx = vocabSize - 1
         var beams = HashMap<Int, BeamState>(beamWidth * 2)
@@ -678,8 +802,88 @@ class MoranBinaryTrie private constructor(
         }
 
         val topList = mergedList.take(topK).toMutableList()
-        // M4-B: 同排极直共线轨迹紫边补位（如 q->i 匀速直拉时保留高频 4 码词 qtui 到备选胶囊，绝不抢占 Top-1）
+        // 门控英文开放自由拼写副轨：词表外新词/变量名在词典崩溃时直出 Top-1，或高置信挂入顶栏末尾备选位
+        if (enableOpenEnglish && numSyllables == 0) {
+            val openEn = decodeOpenEnglishBeam(logEmissions, seqLen, vocabSize)
+            if (openEn.isNotEmpty()) {
+                val hasGeo = !startX.isNaN() && !startY.isNaN() && !endX.isNaN() && !endY.isNaN() &&
+                    keyCenters != null && keyCenters.size >= 52
+                val wx0 = thumbWx[0] + (extraThumbWx?.getOrNull(0) ?: 0.0)
+                val wx1 = thumbWx[1] + (extraThumbWx?.getOrNull(1) ?: 0.0)
+                val wx2 = thumbWx[2] + (extraThumbWx?.getOrNull(2) ?: 0.0)
+                val wy0 = thumbWy[0] + (extraThumbWy?.getOrNull(0) ?: 0.0)
+                val wy1 = thumbWy[1] + (extraThumbWy?.getOrNull(1) ?: 0.0)
+                val wy2 = thumbWy[2] + (extraThumbWy?.getOrNull(2) ?: 0.0)
+                val existingLower = HashSet<String>(topList.size * 2).apply {
+                    for (c in topList) {
+                        add(c.code.lowercase())
+                        add(c.preview.lowercase())
+                    }
+                }
+                val dictTop = topList.firstOrNull()
+                val dictBestCtc = dictTop?.ctcScore ?: -999.0
+                val dictTopScore = dictTop?.score ?: -999.0
+
+                for ((freeWord, freeCtc) in openEn) {
+                    if (freeWord in existingLower) continue
+                    val epPen = if (hasGeo) {
+                        val i0 = freeWord[0] - 'a'
+                        val i1 = freeWord[freeWord.length - 1] - 'a'
+                        val k0x = keyCenters[i0 * 2]
+                        val k0y = keyCenters[i0 * 2 + 1]
+                        val k1x = keyCenters[i1 * 2]
+                        val k1y = keyCenters[i1 * 2 + 1]
+                        val p0x = k0x + (wx0 + wx1 * k0x + wx2 * k0y)
+                        val p0y = k0y + (wy0 + wy1 * k0x + wy2 * k0y)
+                        val p1x = k1x + (wx0 + wx1 * k1x + wx2 * k1y)
+                        val p1y = k1y + (wy0 + wy1 * k1x + wy2 * k1y)
+                        val d0 = hypot((startX - p0x) / 0.09, (startY - p0y) / 0.17)
+                        val d1 = hypot((endX - p1x) / 0.09, (endY - p1y) / 0.17)
+                        endpointWeight * (d0 + d1)
+                    } else {
+                        0.0
+                    }
+                    val freeScore = freeCtc - epPen
+                    val strongBeat = dictTop == null || (
+                        dictTopScore < -7.5 && freeScore >= dictBestCtc + 3.0 && freeCtc > -2.5
+                    )
+                    val altQualified = !strongBeat && topK >= 2 &&
+                        freeCtc > -1.35 && freeScore >= dictBestCtc + 0.85
+
+                    if (strongBeat) {
+                        val item = MoranSwipeCandidate(
+                            code = freeWord,
+                            preview = freeWord,
+                            score = max(freeScore, dictTopScore + 0.05),
+                            ctcScore = freeCtc,
+                            flags = FLAG_SYLLABLE
+                        )
+                        topList.add(0, item)
+                        if (topList.size > topK) topList.removeAt(topList.size - 1)
+                        break
+                    } else if (altQualified) {
+                        val item = MoranSwipeCandidate(
+                            code = freeWord,
+                            preview = freeWord,
+                            score = topList.last().score - 0.01,
+                            ctcScore = freeCtc,
+                            flags = FLAG_SYLLABLE
+                        )
+                        val insertAt = min(3, topList.size)
+                        if (insertAt < topList.size) {
+                            topList[insertAt] = item
+                        } else {
+                            topList.add(item)
+                        }
+                        if (topList.size > topK) topList.removeAt(topList.size - 1)
+                        break
+                    }
+                }
+            }
+        }
+        // M4-B: 同排极直共线轨迹紫边补位（仅限中文魔然音节树，避免英文树误插 4 字母词）
         if (
+            numSyllables > 0 &&
             topList.size >= 2 &&
             !straightness.isNaN() && straightness > 0.96 &&
             !startX.isNaN() && !startY.isNaN() && !endX.isNaN() && !endY.isNaN() &&

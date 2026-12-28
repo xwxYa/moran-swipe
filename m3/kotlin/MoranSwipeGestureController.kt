@@ -47,10 +47,53 @@ class MoranSwipeGestureController(
         MoranSwipeCoordinator.PendingAdaptMeta?
     ) -> Unit
 ) {
+    companion object {
+        /**
+         * 全四周字母区外自动取消判定（含迟滞防抖）：
+         * 正常滑行落点始终在 Q~P / A~L / Z~M 三行字母包围盒内；
+         * 手指拖入上方工具栏、左右单手留白或底部空格/符号行即进入取消武装态，
+         * 需缩回更靠里的安全内框才解除取消，彻底杜绝边缘闪烁。
+         */
+        fun computeCancelArmed(
+            x: Float,
+            y: Float,
+            alphaLeft: Float,
+            alphaTop: Float,
+            alphaRight: Float,
+            alphaBottom: Float,
+            avgKeyWidth: Float,
+            avgKeyHeight: Float,
+            currentlyArmed: Boolean
+        ): Boolean {
+            if (avgKeyWidth <= 1f || avgKeyHeight <= 1f || alphaRight <= alphaLeft || alphaBottom <= alphaTop) {
+                return false
+            }
+            return if (!currentlyArmed) {
+                y < alphaTop - avgKeyHeight * 0.25f ||
+                    y > alphaBottom + avgKeyHeight * 0.32f ||
+                    x < alphaLeft - avgKeyWidth * 0.35f ||
+                    x > alphaRight + avgKeyWidth * 0.35f
+            } else {
+                val backInside = y >= alphaTop - avgKeyHeight * 0.08f &&
+                    y <= alphaBottom + avgKeyHeight * 0.14f &&
+                    x >= alphaLeft - avgKeyWidth * 0.15f &&
+                    x <= alphaRight + avgKeyWidth * 0.15f
+                !backInside
+            }
+        }
+
+        /** 原地按住接近 Fcitx5 长按弹窗时长即锁定为长按选符号态，后续大幅左右拖动绝不打断。 */
+        fun shouldLockLongPress(holdMs: Long, configuredLongPressDelayMs: Long): Boolean {
+            val threshold = (configuredLongPressDelayMs - 20L).coerceIn(180L, 600L)
+            return holdMs >= threshold
+        }
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     val engine: MoranOnnxEngine by lazy { MoranOnnxEngine.getInstance(context) }
 
     var enabled: Boolean = true
+    var englishSwipeEnabled: Boolean = true
     var openSyllableEnabled: Boolean = true
     var livePreviewEnabled: Boolean = true
     var personalAdaptEnabled: Boolean = true
@@ -73,6 +116,10 @@ class MoranSwipeGestureController(
 
     var layoutContextProvider: ((alphaW: Float, alphaH: Float) -> MoranKeyboardContext)? = null
     var oneHandedBucketProvider: (() -> TapBiasBucket)? = null
+    var capsModeProvider: (() -> Int)? = null
+    var longPressDelayProvider: (() -> Long)? = null
+    var onEnglishSwipeDecoded: ((List<MoranSwipeCandidate>, Int) -> Unit)? = null
+    var onLivePreviewChanged: ((text: String?, cancelArmed: Boolean) -> Unit)? = null
     var onLetterTapSample: ((MoranTapSample) -> Unit)? = null
     var onLetterTapCommitted: ((RecordedTapPoint) -> Unit)? = null
     var overlayView: MoranSwipeOverlayView? = null
@@ -80,7 +127,13 @@ class MoranSwipeGestureController(
 
     private var tracking = false
     private var swiping = false
+    private var swipeIsEnglish = false
+    private var swipeCapsMode = MoranEnglishSwipeHelper.CAPS_NONE
+    private var longPressLocked = false
+    private var downTimeMs = 0L
+    private var swipeStartTimeMs = 0L
     private var cancelArmed = false
+    private var lastPreviewText: String? = null
     private var swipeSeqId = 0L
     private var lastPreviewAtMs = 0L
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
@@ -296,6 +349,8 @@ class MoranSwipeGestureController(
                     if (hitIdx >= 0) {
                         tracking = true
                         swiping = false
+                        longPressLocked = false
+                        downTimeMs = ev.eventTime
                         activePointerId = ev.getPointerId(0)
                         startX = x
                         startY = y
@@ -389,13 +444,28 @@ class MoranSwipeGestureController(
                 appendRawPoint(curX, curY, ev.eventTime.toDouble())
 
                 if (!swiping) {
-                    if (enabled && !isPasswordSuspended) {
+                    if (!longPressLocked) {
+                        val lpDelay = longPressDelayProvider?.invoke() ?: 300L
+                        if (shouldLockLongPress(ev.eventTime - downTimeMs, lpDelay)) {
+                            longPressLocked = true
+                        }
+                    }
+                    val allowStartSwipe = enabled && !isPasswordSuspended && !longPressLocked && (!isAsciiMode || englishSwipeEnabled)
+                    if (allowStartSwipe) {
                         val dist = hypot((curX - startX).toDouble(), (curY - startY).toDouble()).toFloat()
                         val density = context.resources.displayMetrics.density
                         val threshold = max(avgKeyWidth * 0.58f, 18f * density)
                         if (dist >= threshold) {
                             swiping = true
+                            swipeStartTimeMs = ev.eventTime
+                            swipeIsEnglish = isAsciiMode
+                            swipeCapsMode = if (swipeIsEnglish) {
+                                capsModeProvider?.invoke() ?: MoranEnglishSwipeHelper.CAPS_NONE
+                            } else {
+                                MoranEnglishSwipeHelper.CAPS_NONE
+                            }
                             cancelArmed = false
+                            lastPreviewText = null
                             swipeSeqId++
                             lastPreviewAtMs = 0L
                             val cancelEv = MotionEvent.obtain(ev).apply {
@@ -424,7 +494,7 @@ class MoranSwipeGestureController(
                     return false
                 } else {
                     overlayView?.appendPoint(curX, curY)
-                    updateCancelAndLivePreview(curY, ev.eventTime)
+                    updateCancelAndLivePreview(curX, curY, ev.eventTime)
                     return true
                 }
             }
@@ -439,10 +509,21 @@ class MoranSwipeGestureController(
                     val endX = ev.getX(actIdx)
                     val endY = ev.getY(actIdx)
                     val cancelled = cancelArmed || (
-                        cancelAboveTopEnabled && avgKeyHeight > 1f && endY < alphaTop - avgKeyHeight * 0.72f
+                        cancelAboveTopEnabled && computeCancelArmed(
+                            x = endX,
+                            y = endY,
+                            alphaLeft = alphaLeft,
+                            alphaTop = alphaTop,
+                            alphaRight = alphaLeft + alphaWidth,
+                            alphaBottom = alphaTop + alphaHeight,
+                            avgKeyWidth = avgKeyWidth,
+                            avgKeyHeight = avgKeyHeight,
+                            currentlyArmed = false
+                        )
                     )
                     swipeSeqId++
                     engine.cancelPendingPreview()
+                    onLivePreviewChanged?.invoke(null, false)
                     if (cancelled) {
                         overlayView?.clearTrail()
                         resetTracking()
@@ -535,6 +616,7 @@ class MoranSwipeGestureController(
                 val sx = tapShiftX
                 val sy = tapShiftY
                 overlayView?.clearTrail()
+                onLivePreviewChanged?.invoke(null, false)
                 resetTracking()
                 if (!wasSwiping && wasShift) {
                     dispatchShiftedNative(ev, sx, sy)
@@ -558,29 +640,42 @@ class MoranSwipeGestureController(
         rawT.add(tMs)
     }
 
-    private fun updateCancelAndLivePreview(curY: Float, eventTimeMs: Long) {
+    private fun updateCancelAndLivePreview(curX: Float, curY: Float, eventTimeMs: Long) {
         if (!geometryReady || avgKeyHeight <= 1f || alphaWidth <= 1f || alphaHeight <= 1f) return
         if (cancelAboveTopEnabled) {
-            val enterCancelY = alphaTop - avgKeyHeight * 0.72f
-            val exitCancelY = alphaTop - avgKeyHeight * 0.35f
-            if (!cancelArmed && curY < enterCancelY) {
-                cancelArmed = true
-                engine.cancelPendingPreview()
-                overlayView?.setCancelArmed(true)
-                overlayView?.setLivePreview(null)
-                return
-            } else if (cancelArmed && curY > exitCancelY) {
-                cancelArmed = false
-                overlayView?.setCancelArmed(false)
+            val nextArmed = computeCancelArmed(
+                x = curX,
+                y = curY,
+                alphaLeft = alphaLeft,
+                alphaTop = alphaTop,
+                alphaRight = alphaLeft + alphaWidth,
+                alphaBottom = alphaTop + alphaHeight,
+                avgKeyWidth = avgKeyWidth,
+                avgKeyHeight = avgKeyHeight,
+                currentlyArmed = cancelArmed
+            )
+            if (nextArmed != cancelArmed) {
+                cancelArmed = nextArmed
+                overlayView?.setCancelArmed(cancelArmed)
+                if (cancelArmed) {
+                    engine.cancelPendingPreview()
+                    onLivePreviewChanged?.invoke(null, true)
+                    return
+                } else {
+                    onLivePreviewChanged?.invoke(lastPreviewText, false)
+                }
             }
         }
         if (cancelArmed) return
-        if (!livePreviewEnabled || isPasswordSuspended || isAsciiMode) return
+        if (!livePreviewEnabled || isPasswordSuspended) return
+        if (swipeIsEnglish && !englishSwipeEnabled) return
         val n = rawX.size
-        if (n < 6 || eventTimeMs - lastPreviewAtMs < 110L) return
+        if (n < 6 || eventTimeMs - swipeStartTimeMs < 75L || eventTimeMs - lastPreviewAtMs < 65L) return
         lastPreviewAtMs = eventTimeMs
 
         val seq = swipeSeqId
+        val isEn = swipeIsEnglish
+        val capsSnap = swipeCapsMode
         val xs = DoubleArray(n)
         val ys = DoubleArray(n)
         val ts = DoubleArray(n)
@@ -592,18 +687,26 @@ class MoranSwipeGestureController(
         }
         val kcSnapshot = normalizedKeyCenters.copyOf()
         val bucket = oneHandedBucketProvider?.invoke() ?: TapBiasBucket.Full
-        val useAdapt = personalAdaptEnabled && !isPasswordSuspended && !isAsciiMode
+        val useAdapt = personalAdaptEnabled && !isPasswordSuspended
         engine.decodePreviewAsync(
             xs = xs,
             ys = ys,
             tsMs = ts,
             keyCenters = kcSnapshot,
             bucket = bucket,
-            usePersonalAdaptation = useAdapt
+            usePersonalAdaptation = useAdapt,
+            enableOpenSyllable = if (isEn) false else openSyllableEnabled,
+            englishMode = isEn
         ) { preview ->
+            val shown = if (isEn && preview != null) {
+                MoranEnglishSwipeHelper.applyCaps(preview, capsSnap)
+            } else {
+                preview
+            }
             mainHandler.post {
                 if (swiping && !cancelArmed && swipeSeqId == seq) {
-                    overlayView?.setLivePreview(preview)
+                    lastPreviewText = shown
+                    onLivePreviewChanged?.invoke(shown, false)
                 }
             }
         }
@@ -624,7 +727,29 @@ class MoranSwipeGestureController(
         }
         val kcSnapshot = normalizedKeyCenters.copyOf()
         val bucket = oneHandedBucketProvider?.invoke() ?: TapBiasBucket.Full
-        val useAdapt = personalAdaptEnabled && !isPasswordSuspended && !isAsciiMode
+        val isEn = swipeIsEnglish
+        val capsSnap = swipeCapsMode
+        val useAdapt = personalAdaptEnabled && !isPasswordSuspended
+
+        if (isEn) {
+            if (!englishSwipeEnabled) return
+            engine.decodeAsync(
+                xs, ys, ts, kcSnapshot,
+                topK = 5,
+                enableOpenSyllable = false,
+                bucket = bucket,
+                usePersonalAdaptation = useAdapt,
+                englishMode = true
+            ) { res ->
+                if (res.candidates.isNotEmpty()) {
+                    mainHandler.post {
+                        onEnglishSwipeDecoded?.invoke(res.candidates, capsSnap)
+                    }
+                }
+            }
+            return
+        }
+
         val traceSnapshot = if (captureTrace && !isPasswordSuspended && !isAsciiMode) {
             MoranSwipeTrace(
                 xs = xs.copyOf(),
@@ -636,7 +761,7 @@ class MoranSwipeGestureController(
         } else {
             null
         }
-        val adaptMeta = if (useAdapt) {
+        val adaptMeta = if (useAdapt && !isAsciiMode) {
             MoranSwipeCoordinator.PendingAdaptMeta(
                 startX = xs.first(),
                 startY = ys.first(),
@@ -654,7 +779,8 @@ class MoranSwipeGestureController(
             topK = 5,
             enableOpenSyllable = openSyllableEnabled,
             bucket = bucket,
-            usePersonalAdaptation = useAdapt
+            usePersonalAdaptation = useAdapt,
+            englishMode = false
         ) { res ->
             if (res.candidates.isNotEmpty()) {
                 mainHandler.post {
@@ -671,7 +797,13 @@ class MoranSwipeGestureController(
         }
         tracking = false
         swiping = false
+        swipeIsEnglish = false
+        swipeCapsMode = MoranEnglishSwipeHelper.CAPS_NONE
+        longPressLocked = false
+        downTimeMs = 0L
+        swipeStartTimeMs = 0L
         cancelArmed = false
+        lastPreviewText = null
         lastPreviewAtMs = 0L
         activePointerId = MotionEvent.INVALID_POINTER_ID
         tapShiftActive = false

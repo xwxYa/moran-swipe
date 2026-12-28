@@ -34,6 +34,7 @@ def apply_all(
     repo_dir: pathlib.Path,
     m3_root: pathlib.Path,
     trie_override: pathlib.Path | None = None,
+    en_trie_override: pathlib.Path | None = None,
     model_override: pathlib.Path | None = None,
     package_id: str = "org.fcitx.fcitx5.android.moran",
 ) -> None:
@@ -71,13 +72,18 @@ def apply_all(
     test_pkg.mkdir(parents=True, exist_ok=True)
     shutil.copy2(m3_root / "kotlin/MoranSwipeAlignmentTest.kt", test_pkg / "MoranSwipeAlignmentTest.kt")
 
-    # 2) 复制内置热备模型 (0.70 MB) 与全量二进制前缀树 (moran_trie.bin) 到 res/raw（规避 DataDescriptorPlugin 扫描）
+    # 2) 复制内置热备模型、全量中文魔然前缀树与离线英文副前缀树到 res/raw（规避 DataDescriptorPlugin 扫描）
     app_raw.mkdir(parents=True, exist_ok=True)
     model_src = model_override if model_override is not None else (m3_root.parent / "models/v3/moran_v3_tiny_deploy_int8.onnx")
     trie_src = trie_override if trie_override is not None else (m3_root / "assets/moran_trie.bin")
+    en_trie_src = en_trie_override if en_trie_override is not None else (m3_root / "assets/moran_en_trie.bin")
     shutil.copy2(model_src, app_raw / "moran_swipe_model.onnx")
     shutil.copy2(trie_src, app_raw / "moran_swipe_trie.bin")
-    print(f"COPIED res/raw: moran_swipe_model.onnx ({model_src.stat().st_size} B), moran_swipe_trie.bin ({trie_src.stat().st_size} B)")
+    en_msg = ""
+    if en_trie_src.is_file():
+        shutil.copy2(en_trie_src, app_raw / "moran_swipe_en_trie.bin")
+        en_msg = f", moran_swipe_en_trie.bin ({en_trie_src.stat().st_size} B)"
+    print(f"COPIED res/raw: moran_swipe_model.onnx ({model_src.stat().st_size} B), moran_swipe_trie.bin ({trie_src.stat().st_size} B){en_msg}")
 
     # 2.5) app/proguard-rules.pro: 防止 Release R8 瘦身误删 ONNX Runtime 的 JNI 回调类与枚举偏好反射
     proguard_path = repo_dir / "app/proguard-rules.pro"
@@ -296,6 +302,28 @@ def apply_all(
     )
     print(
         patch_once(
+            app_res / "values/strings.xml",
+            'name="moran_english_swipe_enabled"',
+            '    <string name="moran_personal_adapt_enabled_summary">Silently adapt to frequent words, chip picks, and per-layout glide offset offline (never alters Rime word order)</string>\n',
+            '    <string name="moran_personal_adapt_enabled_summary">Silently adapt to frequent words, chip picks, and per-layout glide offset offline (never alters Rime word order)</string>\n'
+            '    <string name="moran_english_swipe_enabled">English mode offline swipe</string>\n'
+            '    <string name="moran_english_swipe_enabled_summary">Switch to 40k offline English word glide in English/ASCII mode (off = tap only)</string>\n',
+        )
+    )
+    print(
+        patch_once(
+            app_res / "values/strings.xml",
+            'name="moran_personal_lexicon_clear"',
+            '    <string name="moran_english_swipe_enabled_summary">Switch to 40k offline English word glide in English/ASCII mode (off = tap only)</string>\n',
+            '    <string name="moran_english_swipe_enabled_summary">Switch to 40k offline English word glide in English/ASCII mode (off = tap only)</string>\n'
+            '    <string name="moran_personal_lexicon_clear">Clear personal swipe lexicon</string>\n'
+            '    <string name="moran_personal_lexicon_clear_summary">Toggle once to clear learned frequent words and chip picks (keeps thumb offset)</string>\n'
+            '    <string name="moran_personal_lexicon_cleared_toast">Personal swipe lexicon cleared</string>\n'
+            '    <string name="tap_adaptive_bias_reset_toast">Local tap &amp; swipe thumb offsets reset</string>\n',
+        )
+    )
+    print(
+        patch_once(
             app_res / "values-zh-rCN/strings.xml",
             'name="moran_swipe_enabled"',
             '    <string name="keyboard_side_padding">键盘两侧边距</string>\n',
@@ -382,6 +410,28 @@ def apply_all(
             '    <string name="moran_personal_adapt_enabled_summary">纯本地记忆高频选词、紫边纠偏与分桶滑行落点残差，不改魔然原生词序（可用重置偏置一键清零）</string>\n',
         )
     )
+    print(
+        patch_once(
+            app_res / "values-zh-rCN/strings.xml",
+            'name="moran_english_swipe_enabled"',
+            '    <string name="moran_personal_adapt_enabled_summary">纯本地记忆高频选词、紫边纠偏与分桶滑行落点残差，不改魔然原生词序（可用重置偏置一键清零）</string>\n',
+            '    <string name="moran_personal_adapt_enabled_summary">纯本地记忆高频选词、紫边纠偏与分桶滑行落点残差，不改魔然原生词序（可用重置偏置一键清零）</string>\n'
+            '    <string name="moran_english_swipe_enabled">英文模式离线滑行</string>\n'
+            '    <string name="moran_english_swipe_enabled_summary">在英文或西文模式下自动切换 4 万词离线英文滑行（关闭则英文态纯单点静音）</string>\n',
+        )
+    )
+    print(
+        patch_once(
+            app_res / "values-zh-rCN/strings.xml",
+            'name="moran_personal_lexicon_clear"',
+            '    <string name="moran_english_swipe_enabled_summary">在英文或西文模式下自动切换 4 万词离线英文滑行（关闭则英文态纯单点静音）</string>\n',
+            '    <string name="moran_english_swipe_enabled_summary">在英文或西文模式下自动切换 4 万词离线英文滑行（关闭则英文态纯单点静音）</string>\n'
+            '    <string name="moran_personal_lexicon_clear">清空个人活词典</string>\n'
+            '    <string name="moran_personal_lexicon_clear_summary">轻点一次仅清零端侧记忆的常用词与紫边选词，保留已学习的拇指偏置</string>\n'
+            '    <string name="moran_personal_lexicon_cleared_toast">已清空本地个人活词典</string>\n'
+            '    <string name="tap_adaptive_bias_reset_toast">已重置单点与滑行本地拇指偏置（个人活词典已保留）</string>\n',
+        )
+    )
 
     # 4.5) values-zh-rTW/strings.xml: 补齐完整繁体中文设置词条（避免繁体系统回退到默认英文）
     zh_tw_strings = app_res / "values-zh-rTW/strings.xml"
@@ -433,6 +483,69 @@ def apply_all(
                 '    <string name="moran_personal_adapt_enabled_summary">純本機記憶高頻選詞、紫邊糾偏與分桶滑行落點殘差，不改魔然原生詞序（可用重設偏置一鍵清零）</string>\n',
             )
         )
+        print(
+            patch_once(
+                zh_tw_strings,
+                'name="moran_english_swipe_enabled"',
+                '    <string name="moran_personal_adapt_enabled_summary">純本機記憶高頻選詞、紫邊糾偏與分桶滑行落點殘差，不改魔然原生詞序（可用重設偏置一鍵清零）</string>\n',
+                '    <string name="moran_personal_adapt_enabled_summary">純本機記憶高頻選詞、紫邊糾偏與分桶滑行落點殘差，不改魔然原生詞序（可用重設偏置一鍵清零）</string>\n'
+                '    <string name="moran_english_swipe_enabled">英文模式離線滑行</string>\n'
+                '    <string name="moran_english_swipe_enabled_summary">在英文或西文模式下自動切換 4 萬詞離線英文滑行（關閉則英文態純單點靜音）</string>\n',
+            )
+        )
+        print(
+            patch_once(
+                zh_tw_strings,
+                'name="moran_personal_lexicon_clear"',
+                '    <string name="moran_english_swipe_enabled_summary">在英文或西文模式下自動切換 4 萬詞離線英文滑行（關閉則英文態純單點靜音）</string>\n',
+                '    <string name="moran_english_swipe_enabled_summary">在英文或西文模式下自動切換 4 萬詞離線英文滑行（關閉則英文態純單點靜音）</string>\n'
+                '    <string name="moran_personal_lexicon_clear">清空個人活詞典</string>\n'
+                '    <string name="moran_personal_lexicon_clear_summary">輕點一次僅清零端側記憶的常用詞與紫邊選詞，保留已學習的拇指偏置</string>\n'
+                '    <string name="moran_personal_lexicon_cleared_toast">已清空本機個人活詞典</string>\n'
+                '    <string name="tap_adaptive_bias_reset_toast">已重設單點與滑行本機拇指偏置（個人活詞典已保留）</string>\n',
+            )
+        )
+        # 同步刷新繁中已有摘要文案：明示重設偏置不影響活詞典、劃出鍵盤外四邊皆可取消
+        tw_txt = zh_tw_strings.read_text(encoding="utf-8")
+        tw_new = tw_txt.replace(
+            "輕點一次即清零全部本機自學習偏置與個人活詞典並自動歸位",
+            "輕點一次僅清零單點與滑行本機偏置（保留個人活詞典）並自動歸位",
+        ).replace(
+            "滑行途中在鍵盤頂部即時浮顯目前最佳詞；上劃超出鍵盤頂邊放手即可取消",
+            "滑行途中在頂欄居中浮顯目前最佳詞；劃出字母區外任意方向放手即可取消",
+        ).replace(
+            "純本機記憶高頻選詞、紫邊糾偏與分桶滑行落點殘差，不改魔然原生詞序（可用重設偏置一鍵清零）",
+            "純本機記憶高頻選詞、紫邊糾偏與分桶滑行落點殘差，不改魔然原生詞序（偏置與活詞典可分別獨立清零）",
+        )
+        if tw_new != tw_txt:
+            zh_tw_strings.write_text(tw_new, encoding="utf-8", newline="\n")
+            print("UPDATED: values-zh-rTW/strings.xml summaries")
+    # 同步刷新简中与英文已有摘要文案
+    for sp, repls in [
+        (
+            app_res / "values-zh-rCN/strings.xml",
+            [
+                ("轻点一次即清零全部本地自学习偏置并自动归位", "轻点一次仅清零单点与滑行本地偏置（保留个人活词典）并自动归位"),
+                ("滑行途中在键盘顶部实时浮显当前最佳词；上划超出键盘顶边松手即可取消", "滑行途中在顶栏居中浮显当前最佳词；划出字母区外任意方向松手即可取消"),
+                ("纯本地记忆高频选词、紫边纠偏与分桶滑行落点残差，不改魔然原生词序（可用重置偏置一键清零）", "纯本地记忆高频选词、紫边纠偏与分桶滑行落点残差，不改魔然原生词序（偏置与活词典可分别独立清零）"),
+            ],
+        ),
+        (
+            app_res / "values/strings.xml",
+            [
+                ("Toggle once to clear all locally learned tap biases", "Toggle once to reset tap &amp; swipe thumb offsets only (keeps personal lexicon)"),
+                ("Show real-time top candidate above the keyboard while gliding; drag above top edge to cancel", "Show real-time top candidate centered in top bar; drag outside letter area in any direction to cancel"),
+            ],
+        ),
+    ]:
+        if sp.exists():
+            st = sp.read_text(encoding="utf-8")
+            sn = st
+            for old_s, new_s in repls:
+                sn = sn.replace(old_s, new_s)
+            if sn != st:
+                sp.write_text(sn, encoding="utf-8", newline="\n")
+                print(f"UPDATED: {sp.parent.name}/strings.xml summaries")
 
     # 5) AppPrefs.kt: 补齐滑行开关 + 轨迹风格四档 + 自由单手模式（宽 60..97% + 水平偏移 0..100%）
     app_prefs = app_java / "data/prefs/AppPrefs.kt"
@@ -652,6 +765,44 @@ def apply_all(
             "        val moranPersonalAdaptEnabled = switch(\n"
             '            R.string.moran_personal_adapt_enabled, "moran_personal_adapt_enabled", true,\n'
             "            R.string.moran_personal_adapt_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n",
+        )
+    )
+    # 兼容 v0.6.0 补丁树：增补 moranEnglishSwipeEnabled
+    print(
+        patch_once(
+            app_prefs,
+            "val moranEnglishSwipeEnabled =",
+            "        val moranPersonalAdaptEnabled = switch(\n"
+            '            R.string.moran_personal_adapt_enabled, "moran_personal_adapt_enabled", true,\n'
+            "            R.string.moran_personal_adapt_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n",
+            "        val moranPersonalAdaptEnabled = switch(\n"
+            '            R.string.moran_personal_adapt_enabled, "moran_personal_adapt_enabled", true,\n'
+            "            R.string.moran_personal_adapt_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
+            "        val moranEnglishSwipeEnabled = switch(\n"
+            '            R.string.moran_english_swipe_enabled, "moran_english_swipe_enabled", true,\n'
+            "            R.string.moran_english_swipe_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n",
+        )
+    )
+    # 兼容 v0.6.1 补丁树：增补独立清空个人活词典按钮 moranPersonalLexiconClear
+    print(
+        patch_once(
+            app_prefs,
+            "val moranPersonalLexiconClear =",
+            "        val moranPersonalAdaptEnabled = switch(\n"
+            '            R.string.moran_personal_adapt_enabled, "moran_personal_adapt_enabled", true,\n'
+            "            R.string.moran_personal_adapt_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n",
+            "        val moranPersonalAdaptEnabled = switch(\n"
+            '            R.string.moran_personal_adapt_enabled, "moran_personal_adapt_enabled", true,\n'
+            "            R.string.moran_personal_adapt_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
+            "        val moranPersonalLexiconClear = switch(\n"
+            '            R.string.moran_personal_lexicon_clear, "moran_personal_lexicon_clear", false,\n'
+            "            R.string.moran_personal_lexicon_clear_summary\n"
             "        ) { moranSwipeEnabled.getValue() }\n",
         )
     )
@@ -1222,6 +1373,155 @@ def apply_all(
             "        if (isResizeModeActive) exitResizeMode()\n",
         )
     )
+    # 兼容 v0.6.1 补丁树：在 InputView 顶栏 KawaiiBar 上方叠放居中防遮挡预览药丸与英文 Top-4 多候选替换条
+    print(
+        patch_once(
+            input_view,
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipePreviewBannerView",
+            "import org.fcitx.fcitx5.android.input.moran.MoranOneHandedSideBar\n",
+            "import org.fcitx.fcitx5.android.input.moran.MoranOneHandedSideBar\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipePreviewBannerView\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "import org.fcitx.fcitx5.android.input.moran.MoranEnglishCandidateBarView",
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipePreviewBannerView\n",
+            "import org.fcitx.fcitx5.android.input.moran.MoranEnglishCandidateBarView\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranSwipePreviewBannerView\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "private val swipePreviewBanner =",
+            "    private var suppressSizeUpdate: Boolean = false\n",
+            "    private var suppressSizeUpdate: Boolean = false\n\n"
+            "    private val swipePreviewBanner = MoranSwipePreviewBannerView(service, theme)\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "private val englishCandidateBar =",
+            "    private val swipePreviewBanner = MoranSwipePreviewBannerView(service, theme)\n",
+            "    private val swipePreviewBanner = MoranSwipePreviewBannerView(service, theme)\n"
+            "    private val englishCandidateBar = MoranEnglishCandidateBarView(\n"
+            "        service,\n"
+            "        theme,\n"
+            "        onSelectCandidate = { idx -> kawaiiBar.selectEnglishSwipeCandidate(idx) },\n"
+            "        onDismiss = { kawaiiBar.dismissEnglishSwipeCandidates() }\n"
+            "    )\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "add(swipePreviewBanner,",
+            "            add(bottomPaddingSpace, lParams {\n"
+            "                startOfParent()\n"
+            "                endOfParent()\n"
+            "                bottomOfParent()\n"
+            "            })\n",
+            "            add(bottomPaddingSpace, lParams {\n"
+            "                startOfParent()\n"
+            "                endOfParent()\n"
+            "                bottomOfParent()\n"
+            "            })\n"
+            "            add(swipePreviewBanner, lParams(matchParent, dp(KawaiiBarComponent.HEIGHT)) {\n"
+            "                topOfParent()\n"
+            "                centerHorizontally()\n"
+            "            })\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "add(englishCandidateBar,",
+            "            add(swipePreviewBanner, lParams(matchParent, dp(KawaiiBarComponent.HEIGHT)) {\n",
+            "            add(englishCandidateBar, lParams(matchParent, dp(KawaiiBarComponent.HEIGHT)) {\n"
+            "                topOfParent()\n"
+            "                centerHorizontally()\n"
+            "            })\n"
+            "            add(swipePreviewBanner, lParams(matchParent, dp(KawaiiBarComponent.HEIGHT)) {\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "kawaiiBar.onSwipePreviewChanged =",
+            "        kawaiiBar.onRequestOneHandedResize = { enterResizeMode() }\n",
+            "        kawaiiBar.onRequestOneHandedResize = { enterResizeMode() }\n"
+            "        kawaiiBar.onSwipePreviewChanged = { text, cancelArmed ->\n"
+            "            if (text != null || cancelArmed) {\n"
+            "                kawaiiBar.dismissEnglishSwipeCandidates()\n"
+            "            }\n"
+            "            swipePreviewBanner.updateState(text, cancelArmed)\n"
+            "        }\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "kawaiiBar.onEnglishCandidatesChanged =",
+            "        kawaiiBar.onSwipePreviewChanged = { text, cancelArmed -> swipePreviewBanner.updateState(text, cancelArmed) }\n",
+            "        kawaiiBar.onSwipePreviewChanged = { text, cancelArmed ->\n"
+            "            if (text != null || cancelArmed) {\n"
+            "                kawaiiBar.dismissEnglishSwipeCandidates()\n"
+            "            }\n"
+            "            swipePreviewBanner.updateState(text, cancelArmed)\n"
+            "        }\n"
+            "        kawaiiBar.onEnglishCandidatesChanged = { state -> englishCandidateBar.updateState(state) }\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "kawaiiBar.onEnglishCandidatesChanged =",
+            "            swipePreviewBanner.updateState(text, cancelArmed)\n"
+            "        }\n",
+            "            swipePreviewBanner.updateState(text, cancelArmed)\n"
+            "        }\n"
+            "        kawaiiBar.onEnglishCandidatesChanged = { state -> englishCandidateBar.updateState(state) }\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "swipePreviewBanner.setPadding(leftPad, 0, rightPad, 0)",
+            "        kawaiiBar.view.setPadding(leftPad, 0, rightPad, 0)\n",
+            "        kawaiiBar.view.setPadding(leftPad, 0, rightPad, 0)\n"
+            "        swipePreviewBanner.setPadding(leftPad, 0, rightPad, 0)\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "englishCandidateBar.setPadding(leftPad, 0, rightPad, 0)",
+            "        swipePreviewBanner.setPadding(leftPad, 0, rightPad, 0)\n",
+            "        swipePreviewBanner.setPadding(leftPad, 0, rightPad, 0)\n"
+            "        englishCandidateBar.setPadding(leftPad, 0, rightPad, 0)\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "swipePreviewBanner.updateState(null, false)",
+            "        if (isResizeModeActive) exitResizeMode()\n",
+            "        if (isResizeModeActive) exitResizeMode()\n"
+            "        swipePreviewBanner.updateState(null, false)\n",
+        )
+    )
+    print(
+        patch_once(
+            input_view,
+            "kawaiiBar.dismissEnglishSwipeCandidates()",
+            "        swipePreviewBanner.updateState(null, false)\n",
+            "        swipePreviewBanner.updateState(null, false)\n"
+            "        kawaiiBar.dismissEnglishSwipeCandidates()\n",
+        )
+    )
 
     # 7) KeyAction.kt: 新增滑行与备选编码切换 Action
     key_action = app_java / "input/keyboard/KeyAction.kt"
@@ -1247,6 +1547,36 @@ def apply_all(
             "        val fixedCode: String,\n"
             "        val fixedPreview: String\n"
             "    ) : KeyAction()\n",
+        )
+    )
+    # 兼容 v0.6.0 补丁树：新增 MoranEnglishSwipeAction 与 MoranEnglishSelectAltAction
+    print(
+        patch_once(
+            key_action,
+            "data class MoranEnglishSwipeAction",
+            "    data class MoranSwipeSelectAltAction(val candidateIndex: Int) : KeyAction()\n",
+            "    data class MoranSwipeSelectAltAction(val candidateIndex: Int) : KeyAction()\n\n"
+            "    data class MoranEnglishSwipeAction(\n"
+            "        val words: List<String>,\n"
+            "        val autoSpace: Boolean = true\n"
+            "    ) : KeyAction()\n\n"
+            "    data class MoranEnglishSelectAltAction(val candidateIndex: Int) : KeyAction()\n",
+        )
+    )
+    # 兼容 v0.6.1 初版补丁树：将单英文词 Action 升级为多候选列表并补 MoranEnglishSelectAltAction
+    print(
+        patch_once(
+            key_action,
+            "data class MoranEnglishSelectAltAction",
+            "    data class MoranEnglishSwipeAction(\n"
+            "        val word: String,\n"
+            "        val autoSpace: Boolean = true\n"
+            "    ) : KeyAction()\n",
+            "    data class MoranEnglishSwipeAction(\n"
+            "        val words: List<String>,\n"
+            "        val autoSpace: Boolean = true\n"
+            "    ) : KeyAction()\n\n"
+            "    data class MoranEnglishSelectAltAction(val candidateIndex: Int) : KeyAction()\n",
         )
     )
     # 兼容 v0.4.0 / v0.5.0 补丁树：给 MoranSwipeAction 增补 adaptMeta 字段
@@ -1649,6 +1979,232 @@ def apply_all(
             "        swipeController.personalAdaptEnabled = moranPersonalAdaptEnabled\n",
         )
     )
+    # 兼容 v0.6.0 补丁树：TextKeyboard 接入英文模式离线滑行开关、Shift/CapsState 联动与自动空格开关
+    print(
+        patch_once(
+            text_kb,
+            "import org.fcitx.fcitx5.android.input.moran.MoranEnglishSwipeHelper",
+            "import org.fcitx.fcitx5.android.input.moran.MoranInputContextGuard\n",
+            "import org.fcitx.fcitx5.android.input.moran.MoranEnglishSwipeHelper\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranInputContextGuard\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "private val moranEnglishSwipeEnabled",
+            "    private val moranPersonalAdaptEnabled by AppPrefs.getInstance().keyboard.moranPersonalAdaptEnabled\n",
+            "    private val moranPersonalAdaptEnabled by AppPrefs.getInstance().keyboard.moranPersonalAdaptEnabled\n"
+            "    private val moranEnglishSwipeEnabled by AppPrefs.getInstance().keyboard.moranEnglishSwipeEnabled\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "var moranAutoSpaceInEnglish: Boolean = true",
+            "    var moranSwipeSuspendedForPassword: Boolean = false\n",
+            "    var moranSwipeSuspendedForPassword: Boolean = false\n"
+            "    var moranAutoSpaceInEnglish: Boolean = true\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "onEnglishSwipeDecoded =",
+            "        oneHandedBucketProvider = {\n"
+            "            TapBiasBucket.fromOneHandedModeName(AppPrefs.getInstance().keyboard.oneHandedMode.getValue().name)\n"
+            "        }\n",
+            "        oneHandedBucketProvider = {\n"
+            "            TapBiasBucket.fromOneHandedModeName(AppPrefs.getInstance().keyboard.oneHandedMode.getValue().name)\n"
+            "        }\n"
+            "        capsModeProvider = {\n"
+            "            when (capsState) {\n"
+            "                CapsState.Once -> MoranEnglishSwipeHelper.CAPS_ONCE\n"
+            "                CapsState.Lock -> MoranEnglishSwipeHelper.CAPS_LOCK\n"
+            "                else -> MoranEnglishSwipeHelper.CAPS_NONE\n"
+            "            }\n"
+            "        }\n"
+            "        onEnglishSwipeDecoded = { candidates, capsMode ->\n"
+            "            val formattedWords = candidates\n"
+            "                .mapNotNull { cand ->\n"
+            "                    cand.preview.takeIf { it.isNotEmpty() }?.let {\n"
+            "                        MoranEnglishSwipeHelper.applyCaps(it, capsMode)\n"
+            "                    }\n"
+            "                }\n"
+            "                .distinct()\n"
+            "                .take(4)\n"
+            "            if (formattedWords.isNotEmpty()) {\n"
+            "                if (capsMode == MoranEnglishSwipeHelper.CAPS_ONCE && capsState == CapsState.Once) {\n"
+            "                    switchCapsState()\n"
+            "                }\n"
+            "                clearTapStrokeSession()\n"
+            "                onAction(\n"
+            "                    KeyAction.MoranEnglishSwipeAction(formattedWords, moranAutoSpaceInEnglish),\n"
+            "                    KeyActionListener.Source.Keyboard\n"
+            "                )\n"
+            "            }\n"
+            "        }\n",
+        )
+    )
+    # 兼容 v0.6.1 初版补丁树：将单英文词回调升级为 Top-4 去重多候选列表
+    print(
+        patch_once(
+            text_kb,
+            "val formattedWords = candidates",
+            "        onEnglishSwipeDecoded = { candidates, capsMode ->\n"
+            "            val rawWord = candidates.firstOrNull()?.preview\n"
+            "            if (!rawWord.isNullOrEmpty()) {\n"
+            "                val formatted = MoranEnglishSwipeHelper.applyCaps(rawWord, capsMode)\n"
+            "                if (capsMode == MoranEnglishSwipeHelper.CAPS_ONCE && capsState == CapsState.Once) {\n"
+            "                    switchCapsState()\n"
+            "                }\n"
+            "                clearTapStrokeSession()\n"
+            "                onAction(\n"
+            "                    KeyAction.MoranEnglishSwipeAction(formatted, moranAutoSpaceInEnglish),\n"
+            "                    KeyActionListener.Source.Keyboard\n"
+            "                )\n"
+            "            }\n"
+            "        }\n",
+            "        onEnglishSwipeDecoded = { candidates, capsMode ->\n"
+            "            val formattedWords = candidates\n"
+            "                .mapNotNull { cand ->\n"
+            "                    cand.preview.takeIf { it.isNotEmpty() }?.let {\n"
+            "                        MoranEnglishSwipeHelper.applyCaps(it, capsMode)\n"
+            "                    }\n"
+            "                }\n"
+            "                .distinct()\n"
+            "                .take(4)\n"
+            "            if (formattedWords.isNotEmpty()) {\n"
+            "                if (capsMode == MoranEnglishSwipeHelper.CAPS_ONCE && capsState == CapsState.Once) {\n"
+            "                    switchCapsState()\n"
+            "                }\n"
+            "                clearTapStrokeSession()\n"
+            "                onAction(\n"
+            "                    KeyAction.MoranEnglishSwipeAction(formattedWords, moranAutoSpaceInEnglish),\n"
+            "                    KeyActionListener.Source.Keyboard\n"
+            "                )\n"
+            "            }\n"
+            "        }\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "swipeController.englishSwipeEnabled = moranEnglishSwipeEnabled",
+            "        swipeController.personalAdaptEnabled = moranPersonalAdaptEnabled\n",
+            "        swipeController.personalAdaptEnabled = moranPersonalAdaptEnabled\n"
+            "        swipeController.englishSwipeEnabled = moranEnglishSwipeEnabled\n",
+        )
+    )
+    # 兼容 v0.6.1 补丁树：TextKeyboard 注入 longPressDelay、顶栏预览回调与独立清空活词典开关
+    print(
+        patch_once(
+            text_kb,
+            "private val moranPersonalLexiconClear",
+            "    private val tapAdaptiveBiasReset = AppPrefs.getInstance().keyboard.tapAdaptiveBiasReset\n",
+            "    private val tapAdaptiveBiasReset = AppPrefs.getInstance().keyboard.tapAdaptiveBiasReset\n"
+            "    private val moranPersonalLexiconClear = AppPrefs.getInstance().keyboard.moranPersonalLexiconClear\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "private fun triggerClearPersonalLexicon()",
+            "    @Keep\n"
+            "    private val moranTelemetryClearListener = ManagedPreference.OnChangeListener<Boolean> { _, trigger ->\n"
+            "        if (trigger) triggerClearTelemetryFiles()\n"
+            "    }\n",
+            "    private fun triggerClearPersonalLexicon() {\n"
+            "        moranPersonalLexiconClear.setValue(false)\n"
+            "        swipeController.engine.clearPersonalLexicon()\n"
+            "        post {\n"
+            "            android.widget.Toast.makeText(\n"
+            "                context.applicationContext,\n"
+            "                context.getString(R.string.moran_personal_lexicon_cleared_toast),\n"
+            "                android.widget.Toast.LENGTH_SHORT\n"
+            "            ).show()\n"
+            "        }\n"
+            "    }\n\n"
+            "    private fun triggerResetThumbOffsets() {\n"
+            "        tapAdaptiveBiasReset.setValue(false)\n"
+            "        swipeController.engine.resetAdaptiveTapBias()\n"
+            "        post {\n"
+            "            android.widget.Toast.makeText(\n"
+            "                context.applicationContext,\n"
+            "                context.getString(R.string.tap_adaptive_bias_reset_toast),\n"
+            "                android.widget.Toast.LENGTH_SHORT\n"
+            "            ).show()\n"
+            "        }\n"
+            "    }\n\n"
+            "    @Keep\n"
+            "    private val moranTelemetryClearListener = ManagedPreference.OnChangeListener<Boolean> { _, trigger ->\n"
+            "        if (trigger) triggerClearTelemetryFiles()\n"
+            "    }\n\n"
+            "    @Keep\n"
+            "    private val moranPersonalLexiconClearListener = ManagedPreference.OnChangeListener<Boolean> { _, trigger ->\n"
+            "        if (trigger) triggerClearPersonalLexicon()\n"
+            "    }\n\n"
+            "    @Keep\n"
+            "    private val tapAdaptiveBiasResetListener = ManagedPreference.OnChangeListener<Boolean> { _, trigger ->\n"
+            "        if (trigger) triggerResetThumbOffsets()\n"
+            "    }\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "var onLivePreviewChanged:",
+            "    var onBrokenCodeSuggestionChip: ((rawCode: String, fixedCode: String, fixedPreview: String) -> Unit)? = null\n",
+            "    var onBrokenCodeSuggestionChip: ((rawCode: String, fixedCode: String, fixedPreview: String) -> Unit)? = null\n"
+            "    var onLivePreviewChanged: ((text: String?, cancelArmed: Boolean) -> Unit)? = null\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "longPressDelayProvider =",
+            "        capsModeProvider = {\n",
+            "        longPressDelayProvider = {\n"
+            "            AppPrefs.getInstance().keyboard.longPressDelay.getValue().toLong()\n"
+            "        }\n"
+            "        onLivePreviewChanged = { text, cancelArmed ->\n"
+            "            this@TextKeyboard.onLivePreviewChanged?.invoke(text, cancelArmed)\n"
+            "        }\n"
+            "        capsModeProvider = {\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "triggerResetThumbOffsets()",
+            "        if (tapAdaptiveBiasReset.getValue()) {\n"
+            "            swipeController.engine.resetAdaptiveTapBias()\n"
+            "            tapAdaptiveBiasReset.setValue(false)\n"
+            "        }\n",
+            "        if (tapAdaptiveBiasReset.getValue()) {\n"
+            "            triggerResetThumbOffsets()\n"
+            "        }\n"
+            "        if (moranPersonalLexiconClear.getValue()) {\n"
+            "            triggerClearPersonalLexicon()\n"
+            "        }\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "moranPersonalLexiconClear.registerOnChangeListener",
+            "        moranTelemetryClear.registerOnChangeListener(moranTelemetryClearListener)\n",
+            "        moranTelemetryClear.registerOnChangeListener(moranTelemetryClearListener)\n"
+            "        moranPersonalLexiconClear.registerOnChangeListener(moranPersonalLexiconClearListener)\n"
+            "        tapAdaptiveBiasReset.registerOnChangeListener(tapAdaptiveBiasResetListener)\n"
+            "        if (moranPersonalLexiconClear.getValue()) {\n"
+            "            triggerClearPersonalLexicon()\n"
+            "        }\n"
+            "        if (tapAdaptiveBiasReset.getValue()) {\n"
+            "            triggerResetThumbOffsets()\n"
+            "        }\n",
+        )
+    )
 
     # 9) KeyboardWindow.kt: 叠加 MoranSwipeOverlayView + MoranTapDebugOverlayView、订阅真实 preedit/ascii/candidate 流
     kb_win = app_java / "input/keyboard/KeyboardWindow.kt"
@@ -1779,6 +2335,7 @@ def apply_all(
             "        val isPwd = MoranTelemetryRecorder.isPasswordInput(info, capPwd)\n"
             "        val tk = keyboards[TextKeyboard.Name] as? TextKeyboard\n"
             "        tk?.moranSwipeSuspendedForPassword = isPwd\n"
+            "        tk?.moranAutoSpaceInEnglish = !org.fcitx.fcitx5.android.input.moran.MoranEnglishSwipeHelper.isNoAutoSpaceInputType(info.inputType)\n"
             "        tk?.clearTapStrokeSession()\n"
             "        latestRawPreedit = \"\"\n"
             "        commonKeyActionListener.telemetryRecorder.setEnabled(\n"
@@ -1836,6 +2393,40 @@ def apply_all(
             "            }\n"
             "        }\n"
             "    }\n",
+        )
+    )
+    print(
+        patch_once(
+            kb_win,
+            "tk?.moranAutoSpaceInEnglish =",
+            "        val tk = keyboards[TextKeyboard.Name] as? TextKeyboard\n"
+            "        tk?.moranSwipeSuspendedForPassword = isPwd\n",
+            "        val tk = keyboards[TextKeyboard.Name] as? TextKeyboard\n"
+            "        tk?.moranSwipeSuspendedForPassword = isPwd\n"
+            "        tk?.moranAutoSpaceInEnglish = !org.fcitx.fcitx5.android.input.moran.MoranEnglishSwipeHelper.isNoAutoSpaceInputType(info.inputType)\n",
+        )
+    )
+    # 兼容 v0.6.1 补丁树：KeyboardWindow 转发 TextKeyboard 实时预览到顶栏并切键盘时自动清空
+    print(
+        patch_once(
+            kb_win,
+            "it.onLivePreviewChanged =",
+            "                commonKeyActionListener.onTapBackspaceHook = { it.onTapBackspacePressed() }\n",
+            "                it.onLivePreviewChanged = { text, cancelArmed ->\n"
+            "                    commonKeyActionListener.swipeCoordinator.emitLivePreview(text, cancelArmed)\n"
+            "                }\n"
+            "                commonKeyActionListener.onTapBackspaceHook = { it.onTapBackspacePressed() }\n",
+        )
+    )
+    print(
+        patch_once(
+            kb_win,
+            "emitLivePreview(null, false)",
+            "                swipeOverlay.clearTrail()\n"
+            "                swipeOverlay.visibility = View.GONE\n",
+            "                swipeOverlay.clearTrail()\n"
+            "                commonKeyActionListener.swipeCoordinator.emitLivePreview(null, false)\n"
+            "                swipeOverlay.visibility = View.GONE\n",
         )
     )
     print(
@@ -1989,6 +2580,59 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
     print(
         patch_once(
             kawaii,
+            "var onSwipePreviewChanged:",
+            "    var onRequestOneHandedResize: (() -> Unit)? = null\n",
+            "    var onRequestOneHandedResize: (() -> Unit)? = null\n"
+            "    var onSwipePreviewChanged: ((text: String?, cancelArmed: Boolean) -> Unit)? = null\n",
+        )
+    )
+    print(
+        patch_once(
+            kawaii,
+            "var onEnglishCandidatesChanged:",
+            "    var onSwipePreviewChanged: ((text: String?, cancelArmed: Boolean) -> Unit)? = null\n",
+            "    var onSwipePreviewChanged: ((text: String?, cancelArmed: Boolean) -> Unit)? = null\n"
+            "    var onEnglishCandidatesChanged: ((org.fcitx.fcitx5.android.input.moran.MoranSwipeCoordinator.EnglishCandidateBarState?) -> Unit)? = null\n\n"
+            "    fun selectEnglishSwipeCandidate(idx: Int) {\n"
+            "        commonKeyActionListener.listener.onKeyAction(\n"
+            "            KeyAction.MoranEnglishSelectAltAction(idx),\n"
+            "            KeyActionListener.Source.Keyboard\n"
+            "        )\n"
+            "    }\n\n"
+            "    fun dismissEnglishSwipeCandidates() {\n"
+            "        commonKeyActionListener.swipeCoordinator.clearEnglishUndo()\n"
+            "    }\n",
+        )
+    )
+    print(
+        patch_once(
+            kawaii,
+            "commonKeyActionListener.swipeCoordinator.onLivePreviewChanged =",
+            "        commonKeyActionListener.swipeCoordinator.onAlternativesChanged = { chips ->\n",
+            "        commonKeyActionListener.swipeCoordinator.onLivePreviewChanged = { text, cancelArmed ->\n"
+            "            ContextCompat.getMainExecutor(service).execute {\n"
+            "                onSwipePreviewChanged?.invoke(text, cancelArmed)\n"
+            "            }\n"
+            "        }\n"
+            "        commonKeyActionListener.swipeCoordinator.onAlternativesChanged = { chips ->\n",
+        )
+    )
+    print(
+        patch_once(
+            kawaii,
+            "commonKeyActionListener.swipeCoordinator.onEnglishCandidatesChanged =",
+            "        commonKeyActionListener.swipeCoordinator.onAlternativesChanged = { chips ->\n",
+            "        commonKeyActionListener.swipeCoordinator.onEnglishCandidatesChanged = { state ->\n"
+            "            ContextCompat.getMainExecutor(service).execute {\n"
+            "                onEnglishCandidatesChanged?.invoke(state)\n"
+            "            }\n"
+            "        }\n"
+            "        commonKeyActionListener.swipeCoordinator.onAlternativesChanged = { chips ->\n",
+        )
+    )
+    print(
+        patch_once(
+            kawaii,
             "oneHandedResizeButton.setOnClickListener",
             "                clipboardButton.setOnClickListener {\n"
             "                    windowManager.attachWindow(ClipboardWindow())\n"
@@ -2026,16 +2670,93 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
     print(
         patch_once(
             kawaii,
+            "import org.fcitx.fcitx5.android.core.InputMethodEntry",
+            "import org.fcitx.fcitx5.android.core.CapabilityFlags\n",
+            "import org.fcitx.fcitx5.android.core.Action\n"
+            "import org.fcitx.fcitx5.android.core.CapabilityFlags\n"
+            "import org.fcitx.fcitx5.android.core.InputMethodEntry\n",
+        )
+    )
+    print(
+        patch_once(
+            kawaii,
+            "private var lastKnownAsciiForEnBar:",
+            "    var onEnglishCandidatesChanged: ((org.fcitx.fcitx5.android.input.moran.MoranSwipeCoordinator.EnglishCandidateBarState?) -> Unit)? = null\n",
+            "    var onEnglishCandidatesChanged: ((org.fcitx.fcitx5.android.input.moran.MoranSwipeCoordinator.EnglishCandidateBarState?) -> Unit)? = null\n"
+            "    private var lastKnownAsciiForEnBar: Boolean? = null\n",
+        )
+    )
+    print(
+        patch_once(
+            kawaii,
+            "override fun onImeUpdate(ime: InputMethodEntry)",
+            "    override fun onCandidateUpdate(data: CandidateListEvent.Data) {\n"
+            "        barStateMachine.push(CandidatesUpdated, CandidateEmpty to data.candidates.isEmpty())\n"
+            "    }\n",
+            "    override fun onImeUpdate(ime: InputMethodEntry) {\n"
+            "        lastKnownAsciiForEnBar = null\n"
+            "        dismissEnglishSwipeCandidates()\n"
+            "    }\n\n"
+            "    override fun onStatusAreaUpdate(actions: Array<Action>) {\n"
+            "        var asciiChecked: Boolean? = null\n"
+            "        for (a in actions) {\n"
+            "            val nm = a.name.lowercase()\n"
+            "            if (nm.contains(\"ascii\") || nm.contains(\"latin\")) {\n"
+            "                asciiChecked = a.isChecked || a.shortText == \"A\" || a.shortText == \"西\" || a.shortText.equals(\"En\", true)\n"
+            "                break\n"
+            "            }\n"
+            "        }\n"
+            "        if (lastKnownAsciiForEnBar != null && asciiChecked != lastKnownAsciiForEnBar) {\n"
+            "            dismissEnglishSwipeCandidates()\n"
+            "        }\n"
+            "        lastKnownAsciiForEnBar = asciiChecked\n"
+            "    }\n\n"
+            "    override fun onCandidateUpdate(data: CandidateListEvent.Data) {\n"
+            "        if (data.candidates.isNotEmpty()) {\n"
+            "            dismissEnglishSwipeCandidates()\n"
+            "        }\n"
+            "        barStateMachine.push(CandidatesUpdated, CandidateEmpty to data.candidates.isEmpty())\n"
+            "    }\n",
+        )
+    )
+    print(
+        patch_once(
+            kawaii,
             "onPreeditBecameEmpty()",
             "    override fun onPreeditEmptyStateUpdate(empty: Boolean) {\n"
             "        barStateMachine.push(PreeditUpdated, PreeditEmpty to empty)\n"
             "    }\n",
             "    override fun onPreeditEmptyStateUpdate(empty: Boolean) {\n"
+            "        if (!empty) dismissEnglishSwipeCandidates()\n"
             "        if (empty && commonKeyActionListener.swipeCoordinator.onPreeditBecameEmpty()) {\n"
             "            commonKeyActionListener.telemetryRecorder.onSessionEnded(\"preedit_empty\")\n"
             "        }\n"
             "        barStateMachine.push(PreeditUpdated, PreeditEmpty to empty)\n"
             "    }\n",
+        )
+    )
+    print(
+        patch_once(
+            kawaii,
+            "if (!empty) dismissEnglishSwipeCandidates()",
+            "        if (empty && commonKeyActionListener.swipeCoordinator.onPreeditBecameEmpty()) {\n"
+            "            commonKeyActionListener.telemetryRecorder.onSessionEnded(\"preedit_empty\")\n"
+            "        }\n",
+            "        if (!empty) dismissEnglishSwipeCandidates()\n"
+            "        if (empty && commonKeyActionListener.swipeCoordinator.onPreeditBecameEmpty()) {\n"
+            "            commonKeyActionListener.telemetryRecorder.onSessionEnded(\"preedit_empty\")\n"
+            "        }\n",
+        )
+    )
+    print(
+        patch_once(
+            kawaii,
+            "is InputWindow.ExtendedInputWindow<*> -> {\n                dismissEnglishSwipeCandidates()",
+            "            is InputWindow.ExtendedInputWindow<*> -> {\n"
+            "                titleUi.setTitle(window.title)\n",
+            "            is InputWindow.ExtendedInputWindow<*> -> {\n"
+            "                dismissEnglishSwipeCandidates()\n"
+            "                titleUi.setTitle(window.title)\n",
         )
     )
 
@@ -2282,6 +3003,205 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             "                    telemetryRecorder.onSessionEnded(\"commit\")\n",
         )
     )
+    # 兼容 v0.6.0 补丁树：CommonKeyActionListener 接入 MoranEnglishSwipeAction 与英文一键退格整词撤销
+    print(
+        patch_once(
+            ckal,
+            "import org.fcitx.fcitx5.android.input.moran.MoranEnglishSwipeHelper",
+            "import org.fcitx.fcitx5.android.input.moran.MoranOnnxEngine\n",
+            "import org.fcitx.fcitx5.android.input.moran.MoranEnglishSwipeHelper\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranOnnxEngine\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranEnglishSwipeAction",
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranSwipeAction\n",
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranEnglishSelectAltAction\n"
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranEnglishSwipeAction\n"
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranSwipeAction\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranEnglishSelectAltAction",
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranEnglishSwipeAction\n",
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranEnglishSelectAltAction\n"
+            "import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoranEnglishSwipeAction\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "is MoranEnglishSwipeAction ->",
+            "                is MoranSwipeSelectAltAction -> service.postFcitxJob {\n",
+            "                is MoranEnglishSwipeAction -> {\n"
+            "                    val firstWord = action.words.firstOrNull() ?: return@KeyActionListener\n"
+            "                    service.lifecycleScope.launch {\n"
+            "                        val before = service.currentInputConnection?.getTextBeforeCursor(2, 0)\n"
+            "                        val text = MoranEnglishSwipeHelper.formatCommitText(firstWord, before, action.autoSpace)\n"
+            "                        val leadingSpace = text.length > firstWord.length && text.startsWith(\" \")\n"
+            "                        service.commitText(text)\n"
+            "                        swipeCoordinator.recordEnglishCommit(text.length, action.words, 0, leadingSpace)\n"
+            "                    }\n"
+            "                }\n"
+            "                is MoranEnglishSelectAltAction -> {\n"
+            "                    val repl = swipeCoordinator.prepareEnglishReplacement(action.candidateIndex) ?: return@KeyActionListener\n"
+            "                    service.lifecycleScope.launch {\n"
+            "                        val ic = service.currentInputConnection ?: return@launch\n"
+            "                        ic.beginBatchEdit()\n"
+            "                        try {\n"
+            "                            ic.deleteSurroundingText(repl.first, 0)\n"
+            "                            service.commitText(repl.second)\n"
+            "                        } finally {\n"
+            "                            ic.endBatchEdit()\n"
+            "                        }\n"
+            "                    }\n"
+            "                }\n"
+            "                is MoranSwipeSelectAltAction -> service.postFcitxJob {\n",
+        )
+    )
+    # 兼容 v0.6.1 初版补丁树：升级单英文词提交逻辑并追加 MoranEnglishSelectAltAction 原地原子替换
+    print(
+        patch_once(
+            ckal,
+            "is MoranEnglishSelectAltAction ->",
+            "                is MoranEnglishSwipeAction -> {\n"
+            "                    service.lifecycleScope.launch {\n"
+            "                        val before = service.currentInputConnection?.getTextBeforeCursor(2, 0)\n"
+            "                        val text = MoranEnglishSwipeHelper.formatCommitText(action.word, before, action.autoSpace)\n"
+            "                        service.commitText(text)\n"
+            "                        swipeCoordinator.recordEnglishCommit(text.length)\n"
+            "                    }\n"
+            "                }\n",
+            "                is MoranEnglishSwipeAction -> {\n"
+            "                    val firstWord = action.words.firstOrNull() ?: return@KeyActionListener\n"
+            "                    service.lifecycleScope.launch {\n"
+            "                        val before = service.currentInputConnection?.getTextBeforeCursor(2, 0)\n"
+            "                        val text = MoranEnglishSwipeHelper.formatCommitText(firstWord, before, action.autoSpace)\n"
+            "                        val leadingSpace = text.length > firstWord.length && text.startsWith(\" \")\n"
+            "                        service.commitText(text)\n"
+            "                        swipeCoordinator.recordEnglishCommit(text.length, action.words, 0, leadingSpace)\n"
+            "                    }\n"
+            "                }\n"
+            "                is MoranEnglishSelectAltAction -> {\n"
+            "                    val repl = swipeCoordinator.prepareEnglishReplacement(action.candidateIndex) ?: return@KeyActionListener\n"
+            "                    service.lifecycleScope.launch {\n"
+            "                        val ic = service.currentInputConnection ?: return@launch\n"
+            "                        ic.beginBatchEdit()\n"
+            "                        try {\n"
+            "                            ic.deleteSurroundingText(repl.first, 0)\n"
+            "                            service.commitText(repl.second)\n"
+            "                        } finally {\n"
+            "                            ic.endBatchEdit()\n"
+            "                        }\n"
+            "                    }\n"
+            "                }\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "val enUndoLen = swipeCoordinator.consumeEnglishBackspaceUndo()",
+            "                        if (swipeCoordinator.consumeBackspaceWholeUndo(!isEmpty())) {\n"
+            "                            telemetryRecorder.onSwipeWholeUndone()\n"
+            "                            reset()\n"
+            "                            return@postFcitxJob\n"
+            "                        } else {\n"
+            "                            swipeCoordinator.discardPendingAdaptation()\n"
+            "                            onTapBackspaceHook?.invoke()\n"
+            "                            telemetryRecorder.onRetypeBackspace()\n"
+            "                        }\n",
+            "                        if (swipeCoordinator.consumeBackspaceWholeUndo(!isEmpty())) {\n"
+            "                            telemetryRecorder.onSwipeWholeUndone()\n"
+            "                            reset()\n"
+            "                            return@postFcitxJob\n"
+            "                        } else if (isEmpty()) {\n"
+            "                            val enUndoLen = swipeCoordinator.consumeEnglishBackspaceUndo()\n"
+            "                            if (enUndoLen > 0) {\n"
+            "                                service.lifecycleScope.launch {\n"
+            "                                    service.currentInputConnection?.deleteSurroundingText(enUndoLen, 0)\n"
+            "                                }\n"
+            "                                return@postFcitxJob\n"
+            "                            }\n"
+            "                            swipeCoordinator.discardPendingAdaptation()\n"
+            "                            onTapBackspaceHook?.invoke()\n"
+            "                            telemetryRecorder.onRetypeBackspace()\n"
+            "                        } else {\n"
+            "                            swipeCoordinator.discardPendingAdaptation()\n"
+            "                            onTapBackspaceHook?.invoke()\n"
+            "                            telemetryRecorder.onRetypeBackspace()\n"
+            "                        }\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "swipeCoordinator.clearEnglishUndo()",
+            "                    if (action.act.length == 1 && action.act[0].isLetter()) {\n"
+            "                        swipeCoordinator.onManualLetterTap()\n",
+            "                    if (action.act.length == 1 && action.act[0].isLetter()) {\n"
+            "                        swipeCoordinator.clearEnglishUndo()\n"
+            "                        swipeCoordinator.onManualLetterTap()\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "is LangSwitchAction -> {\n                    swipeCoordinator.clearEnglishUndo()",
+            "                is LangSwitchAction -> {\n"
+            "                    when (langSwitchKeyBehavior) {\n",
+            "                is LangSwitchAction -> {\n"
+            "                    swipeCoordinator.clearEnglishUndo()\n"
+            "                    when (langSwitchKeyBehavior) {\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "is ShowInputMethodPickerAction -> {\n                    swipeCoordinator.clearEnglishUndo()",
+            "                is ShowInputMethodPickerAction -> showInputMethodPicker()\n",
+            "                is ShowInputMethodPickerAction -> {\n"
+            "                    swipeCoordinator.clearEnglishUndo()\n"
+            "                    showInputMethodPicker()\n"
+            "                }\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "is PickerSwitchAction -> {\n                    swipeCoordinator.clearEnglishUndo()",
+            "                is PickerSwitchAction -> {\n"
+            "                    // update lastSymbolType only when specified explicitly\n",
+            "                is PickerSwitchAction -> {\n"
+            "                    swipeCoordinator.clearEnglishUndo()\n"
+            "                    // update lastSymbolType only when specified explicitly\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "is SpaceLongPressAction -> {\n                    swipeCoordinator.clearEnglishUndo()",
+            "                is SpaceLongPressAction -> {\n"
+            "                    when (spaceKeyLongPressBehavior) {\n",
+            "                is SpaceLongPressAction -> {\n"
+            "                    swipeCoordinator.clearEnglishUndo()\n"
+            "                    when (spaceKeyLongPressBehavior) {\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "is MoveSelectionAction -> {\n                    swipeCoordinator.clearEnglishUndo()",
+            "                is MoveSelectionAction -> {\n"
+            "                    when (backspaceSwipeState) {\n",
+            "                is MoveSelectionAction -> {\n"
+            "                    swipeCoordinator.clearEnglishUndo()\n"
+            "                    when (backspaceSwipeState) {\n",
+        )
+    )
     print("=== ALL M3 PATCHES APPLIED CLEANLY ===")
 
 
@@ -2290,6 +3210,7 @@ def main() -> None:
     parser.add_argument("--repo", type=pathlib.Path, required=True, help="fcitx5-android 仓库根目录")
     parser.add_argument("--m3", type=pathlib.Path, default=ROOT_DIR / "m3", help="moran-swipe/m3 目录")
     parser.add_argument("--trie", type=pathlib.Path, default=None, help="可选：覆盖内置 res/raw 前缀树文件路径")
+    parser.add_argument("--en-trie", type=pathlib.Path, default=None, help="可选：覆盖内置 res/raw 离线英文前缀树路径")
     parser.add_argument("--model", type=pathlib.Path, default=None, help="可选：覆盖内置 res/raw ONNX 模型路径")
     parser.add_argument(
         "--package-id",
@@ -2298,7 +3219,14 @@ def main() -> None:
         help="目标 APK applicationId（默认 org.fcitx.fcitx5.android.moran，可与原版共存并共享官方 plugin.rime）",
     )
     args = parser.parse_args()
-    apply_all(args.repo, args.m3, trie_override=args.trie, model_override=args.model, package_id=args.package_id)
+    apply_all(
+        args.repo,
+        args.m3,
+        trie_override=args.trie,
+        en_trie_override=args.en_trie,
+        model_override=args.model,
+        package_id=args.package_id,
+    )
 
 
 if __name__ == "__main__":

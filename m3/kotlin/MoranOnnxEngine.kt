@@ -34,6 +34,7 @@ class MoranOnnxEngine(private val appContext: Context) {
         private const val ASSET_DIR = "moran-swipe"
         private const val MODEL_FILENAME = "model.onnx"
         private const val TRIE_FILENAME = "moran_trie.bin"
+        private const val EN_TRIE_FILENAME = "en_trie.bin"
         private const val LEXICON_FILENAME = "personal_lexicon.tsv"
         private const val BIAS_PREFS_NAME = "moran_tap_online_bias"
         private const val SWIPE_BIAS_PREFS_NAME = "moran_swipe_online_bias"
@@ -64,6 +65,8 @@ class MoranOnnxEngine(private val appContext: Context) {
         val keyCenters: DoubleArray,
         val bucket: TapBiasBucket,
         val usePersonalAdaptation: Boolean,
+        val enableOpenSyllable: Boolean,
+        val englishMode: Boolean,
         val onPreview: (String?) -> Unit
     )
 
@@ -80,6 +83,9 @@ class MoranOnnxEngine(private val appContext: Context) {
     private var trie: MoranBinaryTrie? = null
 
     @Volatile
+    private var enTrie: MoranBinaryTrie? = null
+
+    @Volatile
     var tapCorrector: MoranTapCorrector? = null
         private set
 
@@ -88,6 +94,9 @@ class MoranOnnxEngine(private val appContext: Context) {
 
     @Volatile
     private var loadedTrieMtime: Long = -1L
+
+    @Volatile
+    private var loadedEnTrieMtime: Long = -1L
 
     init {
         loadSavedTapBiases()
@@ -128,14 +137,23 @@ class MoranOnnxEngine(private val appContext: Context) {
         }
     }
 
+    /** 仅重置单点与滑行三桶本地空间偏置，完整保留个人活词典。 */
     fun resetAdaptiveTapBias() {
         tapBiasTracker.resetAll()
         swipeBiasTracker.resetAll()
-        personalLexicon.resetAll()
         worker.execute {
             runCatching {
                 appContext.getSharedPreferences(BIAS_PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
                 appContext.getSharedPreferences(SWIPE_BIAS_PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+            }
+        }
+    }
+
+    /** 独立清空端侧个人活词典（不改动已学习的拇指空间偏置）。 */
+    fun clearPersonalLexicon() {
+        personalLexicon.resetAll()
+        worker.execute {
+            runCatching {
                 externalSwipeDir()?.let { File(it, LEXICON_FILENAME) }?.delete()
             }
         }
@@ -251,25 +269,34 @@ class MoranOnnxEngine(private val appContext: Context) {
         keyCenters: DoubleArray,
         bucket: TapBiasBucket = TapBiasBucket.Full,
         usePersonalAdaptation: Boolean = true,
+        enableOpenSyllable: Boolean = true,
+        englishMode: Boolean = false,
         onPreview: (String?) -> Unit
     ) {
         if (!isReady || xs.size < 4) return
-        pendingPreview.set(PreviewRequest(xs, ys, tsMs, keyCenters, bucket, usePersonalAdaptation, onPreview))
+        pendingPreview.set(
+            PreviewRequest(
+                xs, ys, tsMs, keyCenters, bucket,
+                usePersonalAdaptation, enableOpenSyllable, englishMode, onPreview
+            )
+        )
         if (!previewRunning.compareAndSet(false, true)) return
         worker.execute {
             try {
                 while (true) {
                     val req = pendingPreview.getAndSet(null) ?: break
+                    // 与松手正式解码保持完全同源的 beamWidth=64 与开放双拼开关，杜绝预览与松手首选不一致
                     val res = decodeBlocking(
                         xs = req.xs,
                         ys = req.ys,
                         tsMs = req.tsMs,
                         keyCenters = req.keyCenters,
                         topK = 1,
-                        enableOpenSyllable = false,
-                        beamWidth = 28,
+                        enableOpenSyllable = req.enableOpenSyllable,
+                        beamWidth = 64,
                         bucket = req.bucket,
-                        usePersonalAdaptation = req.usePersonalAdaptation
+                        usePersonalAdaptation = req.usePersonalAdaptation,
+                        englishMode = req.englishMode
                     )
                     val preview = res.candidates.firstOrNull()?.preview
                     req.onPreview(preview)
@@ -281,7 +308,8 @@ class MoranOnnxEngine(private val appContext: Context) {
                     if (retry != null) {
                         decodePreviewAsync(
                             retry.xs, retry.ys, retry.tsMs, retry.keyCenters,
-                            retry.bucket, retry.usePersonalAdaptation, retry.onPreview
+                            retry.bucket, retry.usePersonalAdaptation, retry.enableOpenSyllable,
+                            retry.englishMode, retry.onPreview
                         )
                     }
                 }
@@ -316,10 +344,13 @@ class MoranOnnxEngine(private val appContext: Context) {
         val dir = externalSwipeDir() ?: return false
         val extModel = File(dir, MODEL_FILENAME)
         val extTrie = File(dir, TRIE_FILENAME)
+        val extEnTrie = File(dir, EN_TRIE_FILENAME)
         val mMtime = if (extModel.isFile && extModel.length() > 100_000L) extModel.lastModified() else 0L
         val tMtime = if (extTrie.isFile && extTrie.length() > 1024L) extTrie.lastModified() else 0L
+        val eMtime = if (extEnTrie.isFile && extEnTrie.length() > 1024L) extEnTrie.lastModified() else 0L
         return (loadedModelMtime >= 0L && mMtime != loadedModelMtime) ||
-            (loadedTrieMtime >= 0L && tMtime != loadedTrieMtime)
+            (loadedTrieMtime >= 0L && tMtime != loadedTrieMtime) ||
+            (loadedEnTrieMtime >= 0L && eMtime != loadedEnTrieMtime)
     }
 
     @Synchronized
@@ -340,12 +371,16 @@ class MoranOnnxEngine(private val appContext: Context) {
         val extDir = externalSwipeDir()
         val extModel = extDir?.let { File(it, MODEL_FILENAME) }
         val extTrie = extDir?.let { File(it, TRIE_FILENAME) }
+        val extEnTrie = extDir?.let { File(it, EN_TRIE_FILENAME) }
 
         val modelMtime = if (extModel != null && extModel.isFile && extModel.length() > 100_000L) {
             extModel.lastModified()
         } else 0L
         val trieMtime = if (extTrie != null && extTrie.isFile && extTrie.length() > 1024L) {
             extTrie.lastModified()
+        } else 0L
+        val enTrieMtime = if (extEnTrie != null && extEnTrie.isFile && extEnTrie.length() > 1024L) {
+            extEnTrie.lastModified()
         } else 0L
 
         if (session == null || modelMtime != loadedModelMtime) {
@@ -381,10 +416,25 @@ class MoranOnnxEngine(private val appContext: Context) {
             loadedTrieMtime = trieMtime
         }
 
+        if (enTrie == null || enTrieMtime != loadedEnTrieMtime) {
+            enTrie = runCatching {
+                if (enTrieMtime > 0L && extEnTrie != null) {
+                    Timber.i("MoranSwipe: loading external English Trie ${extEnTrie.absolutePath} (${extEnTrie.length()} B)")
+                    extEnTrie.inputStream().use { MoranBinaryTrie.load(it) }
+                } else {
+                    Timber.i("MoranSwipe: loading bundled raw resource moran_swipe_en_trie")
+                    appContext.resources.openRawResource(R.raw.moran_swipe_en_trie).use { MoranBinaryTrie.load(it) }
+                }
+            }.onFailure {
+                Timber.w(it, "MoranSwipe: English trie unavailable, falling back to silent ASCII mode")
+            }.getOrNull()
+            loadedEnTrieMtime = enTrieMtime
+        }
+
         val elapsedMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
         Timber.i(
-            "MoranSwipe engine ready in %.1f ms (nodes=%d, codes=%d)",
-            elapsedMs, trie?.numNodes ?: 0, trie?.numCodes ?: 0
+            "MoranSwipe engine ready in %.1f ms (nodes=%d, codes=%d, enCodes=%d)",
+            elapsedMs, trie?.numNodes ?: 0, trie?.numCodes ?: 0, enTrie?.numCodes ?: 0
         )
     }
 
@@ -400,6 +450,7 @@ class MoranOnnxEngine(private val appContext: Context) {
         enableOpenSyllable: Boolean = true,
         bucket: TapBiasBucket = TapBiasBucket.Full,
         usePersonalAdaptation: Boolean = true,
+        englishMode: Boolean = false,
         onResult: (MoranDecodeResult) -> Unit
     ) {
         pendingPreview.set(null)
@@ -413,7 +464,8 @@ class MoranOnnxEngine(private val appContext: Context) {
                 enableOpenSyllable = enableOpenSyllable,
                 beamWidth = 64,
                 bucket = bucket,
-                usePersonalAdaptation = usePersonalAdaptation
+                usePersonalAdaptation = usePersonalAdaptation,
+                englishMode = englishMode
             )
             onResult(res)
         }
@@ -428,14 +480,20 @@ class MoranOnnxEngine(private val appContext: Context) {
         enableOpenSyllable: Boolean = true,
         beamWidth: Int = 64,
         bucket: TapBiasBucket = TapBiasBucket.Full,
-        usePersonalAdaptation: Boolean = true
+        usePersonalAdaptation: Boolean = true,
+        englishMode: Boolean = false
     ): MoranDecodeResult {
         if (xs.size < 2 || !ensureLoaded()) {
             return MoranDecodeResult(emptyList(), 0.0, 0.0, 0.0)
         }
         val env = ortEnv ?: return MoranDecodeResult(emptyList(), 0.0, 0.0, 0.0)
         val sess = session ?: return MoranDecodeResult(emptyList(), 0.0, 0.0, 0.0)
-        val curTrie = trie ?: return MoranDecodeResult(emptyList(), 0.0, 0.0, 0.0)
+        val mainTrie = trie ?: return MoranDecodeResult(emptyList(), 0.0, 0.0, 0.0)
+        val activeTrie = if (englishMode) {
+            enTrie ?: return MoranDecodeResult(emptyList(), 0.0, 0.0, 0.0)
+        } else {
+            mainTrie
+        }
 
         val tStart = SystemClock.elapsedRealtimeNanos()
         val feat = MoranSwipeFeatures.extract(xs, ys, tsMs, keyCenters)
@@ -453,7 +511,19 @@ class MoranOnnxEngine(private val appContext: Context) {
         val tInf1 = SystemClock.elapsedRealtimeNanos()
 
         val extraBias = if (usePersonalAdaptation) swipeBiasTracker.get(bucket) else null
-        val cands = curTrie.decode(
+        val effWx: DoubleArray?
+        val effWy: DoubleArray?
+        if (englishMode) {
+            // 零偏置英文树运行时自动借用主魔然树基准拇指场 + 端侧三桶残差，跨语种贴合个人手感
+            val bwx = extraBias?.toWxArray()
+            val bwy = extraBias?.toWyArray()
+            effWx = DoubleArray(3) { i -> mainTrie.thumbWx[i] + (bwx?.get(i) ?: 0.0) }
+            effWy = DoubleArray(3) { i -> mainTrie.thumbWy[i] + (bwy?.get(i) ?: 0.0) }
+        } else {
+            effWx = extraBias?.toWxArray()
+            effWy = extraBias?.toWyArray()
+        }
+        val cands = activeTrie.decode(
             logEmissions = emissions,
             seqLen = MoranSwipeFeatures.SEQ_LEN,
             vocabSize = 27,
@@ -465,10 +535,11 @@ class MoranOnnxEngine(private val appContext: Context) {
             beamWidth = beamWidth,
             topK = topK,
             straightness = straightness,
-            enableOpenSyllable = enableOpenSyllable,
-            personalLexicon = if (usePersonalAdaptation) personalLexicon else null,
-            extraThumbWx = extraBias?.toWxArray(),
-            extraThumbWy = extraBias?.toWyArray()
+            enableOpenSyllable = if (englishMode) false else enableOpenSyllable,
+            personalLexicon = if (!englishMode && usePersonalAdaptation) personalLexicon else null,
+            extraThumbWx = effWx,
+            extraThumbWy = effWy,
+            enableOpenEnglish = englishMode && enableOpenSyllable
         )
         val tEnd = SystemClock.elapsedRealtimeNanos()
 

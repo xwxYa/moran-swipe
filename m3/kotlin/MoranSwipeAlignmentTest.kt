@@ -932,4 +932,226 @@ class MoranSwipeAlignmentTest {
         assertEquals(2, confirmed.size)
         assertEquals(Triple("qoui", false, false), confirmed[1])
     }
+
+    @Test
+    fun testEnglishBinaryTrieLoadsAndDecodesCleanlyWithoutChineseInjection() {
+        val enFile = resolveM3File("m3/assets/moran_en_trie.bin")
+        val enTrie = MoranBinaryTrie.load(enFile.readBytes())
+        assertTrue("Expected >=35000 English words, got ${enTrie.numCodes}", enTrie.numCodes >= 35_000)
+        assertEquals("English trie must have 0 Chinese syllables", 0, enTrie.numSyllables)
+        // 公版英文树头 6 参数必须严格全零
+        for (i in 0 until 3) {
+            assertEquals(0.0, enTrie.thumbWx[i], 1e-9)
+            assertEquals(0.0, enTrie.thumbWy[i], 1e-9)
+        }
+        assertEquals("hello", enTrie.lookupPreview("hello"))
+        assertEquals("don't", enTrie.lookupPreview("dont"))
+        assertEquals("can't", enTrie.lookupPreview("cant"))
+        assertEquals("its", enTrie.lookupPreview("its"))
+        assertEquals("GitHub", enTrie.lookupPreview("github"))
+
+        // 构造 "hello" 与 "world" 的清晰 CTC 发射矩阵，验证英文树精准解出 Top-1
+        val kc = standardQwertyNormalizedCenters()
+        for (target in listOf("hello", "world", "python", "dont")) {
+            val seqLen = 64
+            val vocab = 27
+            val arr = FloatArray(seqLen * vocab) { -14f }
+            for (t in 0 until seqLen) arr[t * vocab + 26] = -0.02f
+            val step = 52 / maxOf(1, target.length - 1)
+            for (i in target.indices) {
+                val f = 4 + i * step
+                val ci = target[i] - 'a'
+                arr[f * vocab + ci] = -0.02f
+                arr[f * vocab + 26] = -8.0f
+            }
+            val sIdx = target.first() - 'a'
+            val eIdx = target.last() - 'a'
+            val res = enTrie.decode(
+                logEmissions = arr,
+                startX = kc[sIdx * 2], startY = kc[sIdx * 2 + 1],
+                endX = kc[eIdx * 2], endY = kc[eIdx * 2 + 1],
+                keyCenters = kc,
+                beamWidth = 40,
+                topK = 3,
+                straightness = 0.99,
+                enableOpenSyllable = false
+            )
+            assertTrue("Expected candidates for $target", res.isNotEmpty())
+            assertEquals("Expected Top-1 $target", target, res[0].code)
+        }
+    }
+
+    @Test
+    fun testEnglishSwipeHelperCapsAutoSpaceAndWholeUndo() {
+        // 1) Shift / CapsLock 大小写联动
+        assertEquals("hello", MoranEnglishSwipeHelper.applyCaps("hello", MoranEnglishSwipeHelper.CAPS_NONE))
+        assertEquals("Hello", MoranEnglishSwipeHelper.applyCaps("hello", MoranEnglishSwipeHelper.CAPS_ONCE))
+        assertEquals("Don't", MoranEnglishSwipeHelper.applyCaps("don't", MoranEnglishSwipeHelper.CAPS_ONCE))
+        assertEquals("HELLO", MoranEnglishSwipeHelper.applyCaps("hello", MoranEnglishSwipeHelper.CAPS_LOCK))
+        assertEquals("GitHub", MoranEnglishSwipeHelper.applyCaps("GitHub", MoranEnglishSwipeHelper.CAPS_ONCE))
+
+        // 2) 智能前导空格（空框/空格/括号/网址斜杠不补；字母/标点/中文后补 1 空格；URL/Email 框关闭）
+        assertEquals("hello", MoranEnglishSwipeHelper.formatCommitText("hello", "", true))
+        assertEquals(" world", MoranEnglishSwipeHelper.formatCommitText("world", "hello", true))
+        assertEquals("world", MoranEnglishSwipeHelper.formatCommitText("world", "hello ", true))
+        assertEquals(" world", MoranEnglishSwipeHelper.formatCommitText("world", "hello,", true))
+        assertEquals(" world", MoranEnglishSwipeHelper.formatCommitText("world", "Hello.", true))
+        assertEquals("world", MoranEnglishSwipeHelper.formatCommitText("world", "https://", true))
+        assertEquals("world", MoranEnglishSwipeHelper.formatCommitText("world", "foo_", true))
+        assertEquals("world", MoranEnglishSwipeHelper.formatCommitText("world", "hello", false))
+        assertTrue(MoranEnglishSwipeHelper.isNoAutoSpaceInputType(0x00000011)) // TEXT | VARIATION_URI
+        assertTrue(MoranEnglishSwipeHelper.isNoAutoSpaceInputType(0x00000021)) // TEXT | VARIATION_EMAIL_ADDRESS
+        assertFalse(MoranEnglishSwipeHelper.isNoAutoSpaceInputType(0x00000001)) // plain TEXT
+
+        // 3) 英文顶栏 Gboard 同款多候选一键替换 + 退格整词撤销完整生命周期
+        val coord = MoranSwipeCoordinator()
+        var barState: MoranSwipeCoordinator.EnglishCandidateBarState? = null
+        coord.onEnglishCandidatesChanged = { barState = it }
+
+        // 带前导空格上屏 " hello" (len=6)，4 个候选展开顶栏
+        coord.recordEnglishCommit(
+            committedLen = 6,
+            words = listOf("hello", "hell", "help", "helo"),
+            activeIdx = 0,
+            leadingSpace = true
+        )
+        assertNotNull(barState)
+        assertEquals(4, barState!!.words.size)
+        assertEquals(0, barState!!.activeIndex)
+
+        // 点击备选 2 ("help") -> 删除旧 6 字符，写入 " help"（保留前导空格），并立刻收起顶栏（Gboard 同款）
+        val repl1 = coord.prepareEnglishReplacement(2)
+        assertNotNull(repl1)
+        assertEquals(6, repl1!!.first)
+        assertEquals(" help", repl1.second)
+        assertNull("Selecting an English candidate must immediately dismiss the top bar", barState)
+
+        // 收起后紧接着按退格 -> 依然能一键整词删掉刚换好的 5 字符 (" help")
+        assertEquals(5, coord.consumeEnglishBackspaceUndo())
+        assertEquals(0, coord.consumeEnglishBackspaceUndo())
+
+        // 点击当前已高亮的首选词 (0) -> 确认采用、立刻收起顶栏、返回 null 不重复改字，且保留退格整词撤销
+        coord.recordEnglishCommit(6, listOf("hello", "help"), activeIdx = 0, leadingSpace = true)
+        assertNotNull(barState)
+        assertNull(coord.prepareEnglishReplacement(0))
+        assertNull(barState)
+        assertEquals(6, coord.consumeEnglishBackspaceUndo())
+
+        // 无前导空格（空框起手）替换候选时不乱加空格且立刻收起；仅 1 词时不遮挡顶栏
+        coord.recordEnglishCommit(5, listOf("world", "would"), activeIdx = 0, leadingSpace = false)
+        assertEquals(Pair(5, "would"), coord.prepareEnglishReplacement(1))
+        assertNull(barState)
+        assertEquals(5, coord.consumeEnglishBackspaceUndo())
+
+        coord.recordEnglishCommit(3, listOf("the"), activeIdx = 0, leadingSpace = false)
+        assertNull(barState)
+    }
+
+    @Test
+    fun testCleanEnglishTrieAndOpenEnglishFreeSwipe() {
+        val enTrieFile = resolveM3File("m3/assets/moran_en_trie.bin")
+        val enTrie = enTrieFile.inputStream().use { MoranBinaryTrie.load(it) }
+
+        // 1) 脏两字母缩写与法/德/西外语污染词必须彻底清零
+        for (garbage in listOf("se", "de", "ar", "sa", "te", "wo", "ca", "la", "el", "ilo", "notre", "nos", "ser", "des", "les", "une", "von", "mit")) {
+            assertNull("Garbage token '$garbage' must be stripped from English trie", enTrie.lookupPreview(garbage))
+        }
+        // 2) 纯正英语常用词、屈折变化与现代词必须完好
+        assertEquals("see", enTrie.lookupPreview("see"))
+        assertEquals("note", enTrie.lookupPreview("note"))
+        assertEquals("now", enTrie.lookupPreview("now"))
+        assertEquals("years", enTrie.lookupPreview("years"))
+        assertEquals("problems", enTrie.lookupPreview("problems"))
+        assertEquals("don't", enTrie.lookupPreview("dont"))
+        assertEquals("Gboard", enTrie.lookupPreview("gboard"))
+        assertEquals("cin", enTrie.lookupPreview("cin"))
+        assertNull("OOV probe 'myvar' should not be in dictionary", enTrie.lookupPreview("myvar"))
+
+        // 3) 门控无词典英文自由拼写副轨：遇到词表外生词 "myvar" 声学碾压时必须直出 Top-1
+        val kc = standardQwertyNormalizedCenters()
+        val seqLen = 64
+        val vocabSize = 27
+        val lp = FloatArray(seqLen * vocabSize) { -14f }
+        for (t in 0 until seqLen) lp[t * vocabSize + 26] = -0.005f
+        val target = "myvar"
+        val frames = intArrayOf(6, 18, 30, 42, 54)
+        for (i in target.indices) {
+            val f = frames[i]
+            val c = target[i] - 'a'
+            lp[f * vocabSize + 26] = -10f
+            lp[f * vocabSize + c] = -0.02f
+        }
+        val res = enTrie.decode(
+            logEmissions = lp,
+            seqLen = seqLen,
+            vocabSize = vocabSize,
+            startX = kc[('m' - 'a') * 2],
+            startY = kc[('m' - 'a') * 2 + 1],
+            endX = kc[('r' - 'a') * 2],
+            endY = kc[('r' - 'a') * 2 + 1],
+            keyCenters = kc,
+            beamWidth = 64,
+            topK = 4,
+            enableOpenSyllable = false,
+            enableOpenEnglish = true
+        )
+        assertTrue(res.isNotEmpty())
+        assertEquals("Open English free-swipe should rescue OOV word 'myvar' at Top-1", "myvar", res[0].preview)
+    }
+
+    @Test
+    fun testFourEdgeCancelZoneHysteresisAndLongPressLockGuard() {
+        // 模拟 77% 单手靠右键盘字母区：left=250, top=0, right=1080, bottom=540, keyW=83, keyH=180
+        val left = 250f; val top = 0f; val right = 1080f; val bottom = 540f
+        val kw = 83f; val kh = 180f
+
+        // 1) 字母区内部与边缘微飘绝不误取消
+        assertFalse(MoranSwipeGestureController.computeCancelArmed(600f, 270f, left, top, right, bottom, kw, kh, false))
+        assertFalse(MoranSwipeGestureController.computeCancelArmed(left - 20f, 100f, left, top, right, bottom, kw, kh, false))
+        assertFalse(MoranSwipeGestureController.computeCancelArmed(600f, bottom + 40f, left, top, right, bottom, kw, kh, false))
+
+        // 2) 四周越界（上工具栏 / 下空格行 / 左留白 / 右越界）全部自动触发取消
+        assertTrue(MoranSwipeGestureController.computeCancelArmed(600f, top - kh * 0.30f, left, top, right, bottom, kw, kh, false))
+        assertTrue(MoranSwipeGestureController.computeCancelArmed(600f, bottom + kh * 0.40f, left, top, right, bottom, kw, kh, false))
+        assertTrue(MoranSwipeGestureController.computeCancelArmed(left - kw * 0.45f, 250f, left, top, right, bottom, kw, kh, false))
+        assertTrue(MoranSwipeGestureController.computeCancelArmed(right + kw * 0.45f, 250f, left, top, right, bottom, kw, kh, false))
+
+        // 3) 迟滞防抖：已取消后稍微缩回但仍贴边保持取消态，真正退回安全内框才恢复
+        assertTrue(MoranSwipeGestureController.computeCancelArmed(600f, top - kh * 0.15f, left, top, right, bottom, kw, kh, true))
+        assertFalse(MoranSwipeGestureController.computeCancelArmed(600f, top + 10f, left, top, right, bottom, kw, kh, true))
+
+        // 4) 长按锁：快速起滑（90ms）不锁定；原地长按接近 Fcitx5 longPressDelay（300ms）立刻锁定防打断
+        assertFalse(MoranSwipeGestureController.shouldLockLongPress(90L, 300L))
+        assertTrue(MoranSwipeGestureController.shouldLockLongPress(285L, 300L))
+        assertTrue(MoranSwipeGestureController.shouldLockLongPress(350L, 300L))
+    }
+
+    @Test
+    fun testPersonalLexiconAndSwipeBiasResetIndependently() {
+        val lex = MoranPersonalLexicon()
+        val tapBias = MoranOnlineBiasTracker()
+        val swipeBias = MoranSwipeBiasTracker()
+        val kc = standardQwertyNormalizedCenters()
+
+        lex.observeAltSelected("lznk", isOov = true)
+        tapBias.observeCleanTap(TapBiasBucket.Right, 0.10, 0.08)
+        swipeBias.observeConfirmedSwipe(
+            TapBiasBucket.Right, "womn",
+            kc[('w' - 'a') * 2] + 0.04, kc[('w' - 'a') * 2 + 1],
+            kc[('n' - 'a') * 2] + 0.04, kc[('n' - 'a') * 2 + 1],
+            kc, doubleArrayOf(0.0, 0.0, 0.0), doubleArrayOf(0.0, 0.0, 0.0)
+        )
+
+        // 只重置偏置 -> 活词典必须完好无损
+        tapBias.resetAll()
+        swipeBias.resetAll()
+        assertEquals(0, tapBias.get(TapBiasBucket.Right).sampleCount)
+        assertEquals(0, swipeBias.get(TapBiasBucket.Right).sampleCount)
+        assertTrue(lex.isKnownOovWord("lznk"))
+        assertEquals(1, lex.size())
+
+        // 单独清空活词典
+        lex.resetAll()
+        assertEquals(0, lex.size())
+    }
 }

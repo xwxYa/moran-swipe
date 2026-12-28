@@ -255,3 +255,53 @@ class MoranSwipeBiasTracker(
         }
     }
 }
+
+/**
+ * 英文模式离线滑行辅助器（纯 JVM，支持 JUnit 单测）：
+ * 负责 Shift / CapsLock 大小写联动、智能前导空格（不留尾随空格打架）与网址/邮箱框保护。
+ */
+object MoranEnglishSwipeHelper {
+    const val CAPS_NONE = 0
+    const val CAPS_ONCE = 1
+    const val CAPS_LOCK = 2
+
+    private const val NO_SPACE_AFTER = "([{\"'“‘/\\_-@:#+=<>"
+    private const val SPACE_AFTER_PUNCT = ",.!?;:)]}”’"
+
+    fun applyCaps(word: String, capsMode: Int): String {
+        if (word.isEmpty()) return word
+        return when (capsMode) {
+            CAPS_LOCK -> word.uppercase(java.util.Locale.US)
+            CAPS_ONCE -> {
+                val first = word[0]
+                if (first in 'a'..'z') first.uppercaseChar() + word.substring(1) else word
+            }
+            else -> word
+        }
+    }
+
+    fun formatCommitText(
+        word: String,
+        textBeforeCursor: CharSequence?,
+        autoSpace: Boolean
+    ): String {
+        if (word.isEmpty() || !autoSpace || textBeforeCursor.isNullOrEmpty()) return word
+        val prev = textBeforeCursor[textBeforeCursor.length - 1]
+        if (prev.isWhitespace() || prev in NO_SPACE_AFTER) return word
+        return if (prev.isLetterOrDigit() || prev in SPACE_AFTER_PUNCT || prev.code >= 0x4E00) {
+            " $word"
+        } else {
+            word
+        }
+    }
+
+    /** 网址栏与邮箱地址输入框自动关闭前导空格，避免意外断词。 */
+    fun isNoAutoSpaceInputType(inputType: Int): Boolean {
+        val cls = inputType and 0x0000000F
+        if (cls != 0x00000001) return false // TYPE_CLASS_TEXT
+        val variation = inputType and 0x00000FF0
+        return variation == 0x00000010 || // TYPE_TEXT_VARIATION_URI
+            variation == 0x00000020 ||    // TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            variation == 0x000000D0       // TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+    }
+}

@@ -23,8 +23,14 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
+import android.widget.LinearLayout
+import android.widget.TextView
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.input.keyboard.SwipeTrailStyle
@@ -52,9 +58,6 @@ class MoranSwipeOverlayView(
     private var active = false
     private var fadeStartMs = 0L
     private var cancelArmed = false
-    private var livePreviewText: String? = null
-    private var lastAnchorX = 0f
-    private var lastAnchorY = 0f
 
     private val trailWindowMs = 380L
     private val fadeDurationMs = 190L
@@ -70,22 +73,6 @@ class MoranSwipeOverlayView(
         style = Paint.Style.FILL
     }
 
-    private val previewBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-
-    private val previewStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1.25f * density
-    }
-
-    private val previewTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = 15f * density
-        textAlign = Paint.Align.CENTER
-        typeface = Typeface.DEFAULT_BOLD
-    }
-
-    private val previewRect = RectF()
     private val ribbonPath = Path()
     private val glowPath = Path()
 
@@ -97,10 +84,7 @@ class MoranSwipeOverlayView(
 
     fun startTrail(x: Float, y: Float) {
         rawPoints.clear()
-        lastAnchorX = x
-        lastAnchorY = y
         cancelArmed = false
-        livePreviewText = null
         active = true
         fadeStartMs = 0L
         if (stylePref.getValue() != SwipeTrailStyle.Hidden) {
@@ -111,12 +95,7 @@ class MoranSwipeOverlayView(
 
     fun appendPoint(x: Float, y: Float) {
         if (!active) return
-        lastAnchorX = x
-        lastAnchorY = y
-        if (stylePref.getValue() == SwipeTrailStyle.Hidden) {
-            if (cancelArmed || !livePreviewText.isNullOrEmpty()) invalidate()
-            return
-        }
+        if (stylePref.getValue() == SwipeTrailStyle.Hidden) return
         val now = SystemClock.uptimeMillis()
         if (rawPoints.isNotEmpty()) {
             val last = rawPoints[rawPoints.size - 1]
@@ -136,18 +115,10 @@ class MoranSwipeOverlayView(
         invalidate()
     }
 
-    fun setLivePreview(text: String?) {
-        val clean = text?.takeIf { it.isNotBlank() }
-        if (livePreviewText == clean) return
-        livePreviewText = clean
-        invalidate()
-    }
-
     fun finishTrail() {
         if (!active) return
         active = false
         cancelArmed = false
-        livePreviewText = null
         fadeStartMs = SystemClock.uptimeMillis()
         invalidate()
     }
@@ -155,7 +126,6 @@ class MoranSwipeOverlayView(
     fun clearTrail() {
         active = false
         cancelArmed = false
-        livePreviewText = null
         fadeStartMs = 0L
         rawPoints.clear()
         invalidate()
@@ -180,9 +150,7 @@ class MoranSwipeOverlayView(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val style = stylePref.getValue()
-        val shouldDrawPreview = active && (cancelArmed || !livePreviewText.isNullOrEmpty())
         if (style == SwipeTrailStyle.Hidden || rawPoints.size < 2) {
-            if (shouldDrawPreview) drawPreviewPill(canvas)
             return
         }
 
@@ -192,7 +160,6 @@ class MoranSwipeOverlayView(
         if (active) {
             pruneExpired(now)
             if (rawPoints.size < 2) {
-                if (shouldDrawPreview) drawPreviewPill(canvas)
                 return
             }
             globalAlpha = 1f
@@ -212,7 +179,6 @@ class MoranSwipeOverlayView(
         val count = buildSmoothedCurve(refTimeMs)
         if (count < 2) {
             if (!active) rawPoints.clear()
-            if (shouldDrawPreview) drawPreviewPill(canvas)
             return
         }
 
@@ -321,47 +287,11 @@ class MoranSwipeOverlayView(
             setColor = { fillPaint.color = it }
         )
         canvas.drawPath(ribbonPath, fillPaint)
-        if (shouldDrawPreview) {
-            drawPreviewPill(canvas)
-        }
 
         // 持续刷新以驱动流星彗尾自然收回与抬手淡出（手指久停已全消时停止空转）
         if (!active || smoothAge[count - 1] > 0.01f) {
             postInvalidateOnAnimation()
         }
-    }
-
-    private fun drawPreviewPill(canvas: Canvas) {
-        val label = if (cancelArmed) "× 松手取消" else (livePreviewText ?: return)
-        val padH = 12f * density
-        val pillH = 30f * density
-        val textW = previewTextPaint.measureText(label)
-        val pillW = max(56f * density, textW + padH * 2f)
-
-        val viewW = width.toFloat().coerceAtLeast(pillW + 8f * density)
-        val margin = 6f * density
-        val cx = lastAnchorX.coerceIn(pillW * 0.5f + margin, viewW - pillW * 0.5f - margin)
-        val cy = max(pillH * 0.5f + 4f * density, min(lastAnchorY - 56f * density, pillH * 0.5f + 12f * density))
-
-        previewRect.set(cx - pillW * 0.5f, cy - pillH * 0.5f, cx + pillW * 0.5f, cy + pillH * 0.5f)
-        val corner = pillH * 0.5f
-
-        val bgRgb = theme.popupBackgroundColor and 0x00FFFFFF
-        previewBgPaint.color = (232 shl 24) or bgRgb
-        if (cancelArmed) {
-            previewStrokePaint.color = 0xDDE53935.toInt()
-            previewTextPaint.color = 0xFFE53935.toInt()
-        } else {
-            val accentRgb = theme.accentKeyBackgroundColor and 0x00FFFFFF
-            previewStrokePaint.color = (185 shl 24) or accentRgb
-            previewTextPaint.color = theme.popupTextColor
-        }
-
-        canvas.drawRoundRect(previewRect, corner, corner, previewBgPaint)
-        canvas.drawRoundRect(previewRect, corner, corner, previewStrokePaint)
-        val fm = previewTextPaint.fontMetrics
-        val baseline = cy - (fm.ascent + fm.descent) * 0.5f
-        canvas.drawText(label, cx, baseline, previewTextPaint)
     }
 
     private fun buildSmoothedCurve(refTimeMs: Long): Int {
@@ -507,5 +437,197 @@ class MoranSwipeOverlayView(
                 setColor(solidColor)
             }
         }
+    }
+}
+
+/**
+ * 顶栏悬浮滑行实时预览与取消警示药丸（叠在 KawaiiBar 工具栏正上方居中，自动跟随单手左右 padding）：
+ * 1. 彻底移出字母区第一排，手指滑到 QWERTY 顶排也 100% 不遮挡预览内容；
+ * 2. 四周划出字母区外触发取消时，原地切换高对比红底「× 松手取消」，与灰化轨迹丝带同步联动；
+ * 3. 非滑行态保持 GONE 且不消费点击，零干扰原生工具栏与候选栏。
+ */
+class MoranSwipePreviewBannerView(
+    context: Context,
+    private val theme: Theme
+) : View(context) {
+
+    private val density = context.resources.displayMetrics.density
+    private var previewText: String? = null
+    private var cancelArmed: Boolean = false
+
+    private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val pillBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val pillStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.35f * density
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 14.5f * density
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val pillRect = RectF()
+
+    init {
+        isClickable = false
+        isFocusable = false
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        visibility = GONE
+    }
+
+    fun updateState(text: String?, armed: Boolean) {
+        val clean = text?.takeIf { it.isNotBlank() }
+        if (previewText == clean && cancelArmed == armed) return
+        previewText = clean
+        cancelArmed = armed
+        val show = armed || clean != null
+        visibility = if (show) VISIBLE else GONE
+        if (show) {
+            bringToFront()
+            invalidate()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val label = if (cancelArmed) "× 松手取消" else (previewText ?: return)
+        val availLeft = paddingLeft.toFloat()
+        val availRight = (width - paddingRight).toFloat()
+        val availW = (availRight - availLeft).coerceAtLeast(80f * density)
+        val cx = availLeft + availW * 0.5f
+        val cy = height * 0.5f
+
+        val padH = 14f * density
+        val pillH = min(height - 6f * density, 30f * density).coerceAtLeast(24f * density)
+        val textW = textPaint.measureText(label)
+        val pillW = min(availW - 12f * density, max(68f * density, textW + padH * 2f))
+
+        // 柔和实底遮盖当前键盘宽度对应工具栏背景，彻底杜绝预览字与底层工具图标重影
+        val barRgb = theme.barColor and 0x00FFFFFF
+        scrimPaint.color = (238 shl 24) or barRgb
+        canvas.drawRect(availLeft, 0f, availRight, height.toFloat(), scrimPaint)
+
+        pillRect.set(cx - pillW * 0.5f, cy - pillH * 0.5f, cx + pillW * 0.5f, cy + pillH * 0.5f)
+        val corner = pillH * 0.5f
+        if (cancelArmed) {
+            pillBgPaint.color = 0xF5D32F2F.toInt()
+            pillStrokePaint.color = 0xFFFF8A80.toInt()
+            textPaint.color = Color.WHITE
+        } else {
+            val bgRgb = theme.popupBackgroundColor and 0x00FFFFFF
+            val accentRgb = theme.accentKeyBackgroundColor and 0x00FFFFFF
+            pillBgPaint.color = (250 shl 24) or bgRgb
+            pillStrokePaint.color = (210 shl 24) or accentRgb
+            textPaint.color = theme.popupTextColor
+        }
+
+        canvas.drawRoundRect(pillRect, corner, corner, pillBgPaint)
+        canvas.drawRoundRect(pillRect, corner, corner, pillStrokePaint)
+        val fm = textPaint.fontMetrics
+        val baseline = cy - (fm.ascent + fm.descent) * 0.5f
+        canvas.drawText(label, cx, baseline, textPaint)
+    }
+}
+
+/**
+ * Gboard 同款顶栏英文多候选一键替换条（叠在 KawaiiBar 工具栏正上方，自动对齐单手左右边距）：
+ * 1. 英文滑行松手后首选词直接上屏，同时在此铺开 Top-4 英文候选（当前上屏词主题色高亮）；
+ * 2. 点击任意备选词即原子级原地替换刚上屏的单词（自动保持前导空格状态），右侧附轻巧 × 随时收起；
+ * 3. 开始下一次滑行、单点任意键或切换输入框时自动隐藏归还工具栏。
+ */
+class MoranEnglishCandidateBarView(
+    context: Context,
+    private val theme: Theme,
+    private val onSelectCandidate: (Int) -> Unit,
+    private val onDismiss: () -> Unit
+) : LinearLayout(context) {
+
+    private val density = context.resources.displayMetrics.density
+    private var currentState: MoranSwipeCoordinator.EnglishCandidateBarState? = null
+
+    init {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        isClickable = true
+        isFocusable = false
+        visibility = GONE
+        val barRgb = theme.barColor and 0x00FFFFFF
+        // 100% 不透明实底，彻底遮盖底层 KawaiiBar 图标（杜绝左侧返回箭头透底重影）
+        setBackgroundColor(0xFF000000.toInt() or barRgb)
+    }
+
+    fun updateState(state: MoranSwipeCoordinator.EnglishCandidateBarState?) {
+        if (state == null || state.words.size < 2) {
+            currentState = null
+            if (visibility != GONE) {
+                removeAllViews()
+                visibility = GONE
+            }
+            return
+        }
+        currentState = state
+        removeAllViews()
+
+        val dp = { v: Float -> (v * density).toInt() }
+        val altRgb = theme.altKeyTextColor and 0x00FFFFFF
+        val dividerColor = (0x34 shl 24) or altRgb
+        val rippleColor = (0x26 shl 24) or (theme.keyTextColor and 0x00FFFFFF)
+        val divW = max(1, dp(1f))
+        val divH = dp(17f)
+
+        // Gboard 同款极简无框纯文字横栏 + 柔和淡竖线分隔（零亮圈、零胶囊框，融入小企鹅原生顶栏风格）
+        for (i in state.words.indices) {
+            if (i > 0) {
+                val divider = View(context).apply {
+                    setBackgroundColor(dividerColor)
+                }
+                addView(divider, LayoutParams(divW, divH))
+            }
+            val isActive = i == state.activeIndex
+            val word = state.words[i]
+            val pressedDrawable = android.graphics.drawable.StateListDrawable().apply {
+                addState(
+                    intArrayOf(android.R.attr.state_pressed),
+                    android.graphics.drawable.ColorDrawable(rippleColor)
+                )
+            }
+            val tv = TextView(context).apply {
+                text = word
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isActive) 15f else 14.5f)
+                typeface = if (isActive) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(if (isActive) theme.keyTextColor else theme.altKeyTextColor)
+                setPadding(dp(6f), 0, dp(6f), 0)
+                background = pressedDrawable
+                setOnClickListener { onSelectCandidate(i) }
+            }
+            val lp = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)
+            addView(tv, lp)
+        }
+
+        // 最右侧极简淡竖线 + 无框轻巧收起按钮
+        val endDivider = View(context).apply {
+            setBackgroundColor(dividerColor)
+        }
+        addView(endDivider, LayoutParams(divW, divH))
+
+        val closeBtn = TextView(context).apply {
+            text = "×"
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(theme.altKeyTextColor)
+            setOnClickListener { onDismiss() }
+        }
+        val closeLp = LayoutParams(dp(34f), LayoutParams.MATCH_PARENT)
+        addView(closeBtn, closeLp)
+
+        visibility = VISIBLE
+        bringToFront()
     }
 }
