@@ -35,16 +35,21 @@ object MoranOneHandedLayout {
 
     const val DEFAULT_WIDTH_PERCENT = 83
     const val DEFAULT_HEIGHT_PERCENT = 30
+    const val DEFAULT_LANDSCAPE_WIDTH_PERCENT = 52
+    const val DEFAULT_LANDSCAPE_HEIGHT_PERCENT = 55
     const val DEFAULT_HORIZONTAL_BIAS_RIGHT = 100
     const val DEFAULT_HORIZONTAL_BIAS_LEFT = 0
     const val DEFAULT_BOTTOM_PADDING_DP = 0
 
     const val MIN_WIDTH_PERCENT = 60
+    const val MIN_LANDSCAPE_WIDTH_PERCENT = 32
     const val MAX_ONE_HANDED_WIDTH_PERCENT = 97
     const val FULL_WIDTH_SNAP_PERCENT = 98
 
     const val MIN_HEIGHT_PERCENT = 18
     const val MAX_HEIGHT_PERCENT = 52
+    const val MIN_LANDSCAPE_HEIGHT_PERCENT = 28
+    const val MAX_LANDSCAPE_HEIGHT_PERCENT = 72
 
     const val MIN_BOTTOM_PADDING_DP = 0
     const val MAX_BOTTOM_PADDING_DP = 100
@@ -56,10 +61,22 @@ object MoranOneHandedLayout {
     const val SNAP_FULL_WIDTH = 4
     const val SNAP_BOTTOM_ZERO = 5
 
-    fun defaultGeometry(): OneHandedGeometry = OneHandedGeometry(
+    fun minWidthPercent(isLandscape: Boolean): Int =
+        if (isLandscape) MIN_LANDSCAPE_WIDTH_PERCENT else MIN_WIDTH_PERCENT
+
+    fun minHeightPercent(isLandscape: Boolean): Int =
+        if (isLandscape) MIN_LANDSCAPE_HEIGHT_PERCENT else MIN_HEIGHT_PERCENT
+
+    fun maxHeightPercent(isLandscape: Boolean): Int =
+        if (isLandscape) MAX_LANDSCAPE_HEIGHT_PERCENT else MAX_HEIGHT_PERCENT
+
+    fun defaultWidthPercent(isLandscape: Boolean): Int =
+        if (isLandscape) DEFAULT_LANDSCAPE_WIDTH_PERCENT else DEFAULT_WIDTH_PERCENT
+
+    fun defaultGeometry(isLandscape: Boolean = false): OneHandedGeometry = OneHandedGeometry(
         mode = OneHandedMode.Right,
-        widthPercent = DEFAULT_WIDTH_PERCENT,
-        heightPercent = DEFAULT_HEIGHT_PERCENT,
+        widthPercent = defaultWidthPercent(isLandscape),
+        heightPercent = if (isLandscape) DEFAULT_LANDSCAPE_HEIGHT_PERCENT else DEFAULT_HEIGHT_PERCENT,
         horizontalBiasPercent = DEFAULT_HORIZONTAL_BIAS_RIGHT,
         bottomPaddingDp = DEFAULT_BOTTOM_PADDING_DP
     )
@@ -70,7 +87,8 @@ object MoranOneHandedLayout {
         widthPercent: Int,
         horizontalBiasPercent: Int,
         defaultSidePaddingPx: Int,
-        minSideBarWidthPx: Int
+        minSideBarWidthPx: Int,
+        isLandscape: Boolean = false
     ): OneHandedPaddingPx {
         if (screenWidthPx <= 0 || mode == OneHandedMode.Off) {
             return OneHandedPaddingPx(
@@ -80,7 +98,7 @@ object MoranOneHandedLayout {
                 showRightSideBar = false
             )
         }
-        val clampedW = widthPercent.coerceIn(MIN_WIDTH_PERCENT, MAX_ONE_HANDED_WIDTH_PERCENT)
+        val clampedW = widthPercent.coerceIn(minWidthPercent(isLandscape), MAX_ONE_HANDED_WIDTH_PERCENT)
         val kbdW = (screenWidthPx * clampedW / 100f).roundToInt().coerceIn(1, screenWidthPx)
         val freeW = (screenWidthPx - kbdW).coerceAtLeast(0)
         val bias = horizontalBiasPercent.coerceIn(0, 100)
@@ -124,15 +142,18 @@ object MoranOneHandedLayout {
         heightBasePx: Int,
         barHeightPx: Int,
         bottomAnchorY: Float,
-        density: Float
+        density: Float,
+        isLandscape: Boolean = false
     ): OneHandedGeometry {
+        val minW = minWidthPercent(isLandscape)
+        val minH = minHeightPercent(isLandscape)
+        val maxH = maxHeightPercent(isLandscape)
         val sw = screenWidthPx.coerceAtLeast(1).toFloat()
-        val rawWidthPct = ((right - left) / sw * 100f).roundToInt().coerceIn(MIN_WIDTH_PERCENT, 100)
+        val rawWidthPct = ((right - left) / sw * 100f).roundToInt().coerceIn(minW, 100)
 
         val bodyH = (bottom - top - barHeightPx).coerceAtLeast(1f)
         val hb = heightBasePx.coerceAtLeast(1).toFloat()
-        val heightPct = (bodyH / hb * 100f).roundToInt()
-            .coerceIn(MIN_HEIGHT_PERCENT, MAX_HEIGHT_PERCENT)
+        val heightPct = (bodyH / hb * 100f).roundToInt().coerceIn(minH, maxH)
 
         val bottomOffsetPx = (bottomAnchorY - bottom).coerceAtLeast(0f)
         val bottomDp = (bottomOffsetPx / density.coerceAtLeast(0.5f)).roundToInt()
@@ -141,14 +162,14 @@ object MoranOneHandedLayout {
         if (rawWidthPct >= FULL_WIDTH_SNAP_PERCENT) {
             return OneHandedGeometry(
                 mode = OneHandedMode.Off,
-                widthPercent = DEFAULT_WIDTH_PERCENT,
+                widthPercent = defaultWidthPercent(isLandscape),
                 heightPercent = heightPct,
                 horizontalBiasPercent = DEFAULT_HORIZONTAL_BIAS_RIGHT,
                 bottomPaddingDp = bottomDp
             )
         }
 
-        val widthPct = rawWidthPct.coerceIn(MIN_WIDTH_PERCENT, MAX_ONE_HANDED_WIDTH_PERCENT)
+        val widthPct = rawWidthPct.coerceIn(minW, MAX_ONE_HANDED_WIDTH_PERCENT)
         val freeW = (sw - (right - left)).coerceAtLeast(1f)
         val biasPct = (left.coerceIn(0f, freeW) / freeW * 100f).roundToInt().coerceIn(0, 100)
         val mode = if (biasPct >= 50) OneHandedMode.Right else OneHandedMode.Left

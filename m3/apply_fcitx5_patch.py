@@ -525,6 +525,9 @@ def apply_all(
                 '    <string name="moran_import_done_asset">已熱載入 %1$s，立即生效</string>\n'
                 '    <string name="moran_apply_mobile_custom_done">已寫入行動端 moran.custom.yaml 並觸發中州韻部署</string>\n'
                 '    <string name="moran_import_failed">匯入失敗：%1$s</string>\n'
+                '    <string name="one_handed_mode_landscape">橫螢幕單手模式</string>\n'
+                '    <string name="one_handed_width_percent_landscape">橫螢幕單手鍵盤寬度</string>\n'
+                '    <string name="one_handed_horizontal_bias_landscape">橫螢幕單手水平位置</string>\n'
                 '</resources>',
             )
         )
@@ -589,6 +592,9 @@ def apply_all(
             '    <string name="moran_import_done_asset">已热加载 %1$s，立即生效</string>\n'
             '    <string name="moran_apply_mobile_custom_done">已写入手机端 moran.custom.yaml 并触发中州韵部署</string>\n'
             '    <string name="moran_import_failed">导入失败：%1$s</string>\n'
+            '    <string name="one_handed_mode_landscape">横屏单手模式</string>\n'
+            '    <string name="one_handed_width_percent_landscape">横屏单手键盘宽度</string>\n'
+            '    <string name="one_handed_horizontal_bias_landscape">横屏单手水平位置</string>\n'
             '</resources>',
         )
     )
@@ -610,6 +616,9 @@ def apply_all(
             '    <string name="moran_import_done_asset">Hot-loaded %1$s</string>\n'
             '    <string name="moran_apply_mobile_custom_done">Wrote mobile moran.custom.yaml and redeployed Rime</string>\n'
             '    <string name="moran_import_failed">Import failed: %1$s</string>\n'
+            '    <string name="one_handed_mode_landscape">One-Handed Mode (Landscape)</string>\n'
+            '    <string name="one_handed_width_percent_landscape">One-Handed Width (Landscape)</string>\n'
+            '    <string name="one_handed_horizontal_bias_landscape">One-Handed Position (Landscape)</string>\n'
             '</resources>',
         )
     )
@@ -683,6 +692,15 @@ def apply_all(
             "        val oneHandedHorizontalBias = int(\n"
             '            R.string.one_handed_horizontal_bias, "one_handed_horizontal_bias", 100, 0, 100, "%"\n'
             "        ) { oneHandedMode.getValue() != OneHandedMode.Off }\n\n"
+            "        val oneHandedModeLandscape = enumList(\n"
+            '            R.string.one_handed_mode_landscape, "one_handed_mode_landscape", OneHandedMode.Off\n'
+            "        )\n\n"
+            "        val oneHandedWidthPercentLandscape = int(\n"
+            '            R.string.one_handed_width_percent_landscape, "one_handed_width_percent_landscape", 52, 32, 97, "%"\n'
+            "        ) { oneHandedModeLandscape.getValue() != OneHandedMode.Off }\n\n"
+            "        val oneHandedHorizontalBiasLandscape = int(\n"
+            '            R.string.one_handed_horizontal_bias_landscape, "one_handed_horizontal_bias_landscape", 100, 0, 100, "%"\n'
+            "        ) { oneHandedModeLandscape.getValue() != OneHandedMode.Off }\n\n"
             "        val tapHeatmapMode = enumList(\n"
             '            R.string.tap_heatmap_mode, "tap_heatmap_mode", TapHeatmapMode.Standard\n'
             "        )\n\n"
@@ -754,6 +772,15 @@ def apply_all(
             "        val oneHandedHorizontalBias = int(\n"
             '            R.string.one_handed_horizontal_bias, "one_handed_horizontal_bias", 100, 0, 100, "%"\n'
             "        ) { oneHandedMode.getValue() != OneHandedMode.Off }\n\n"
+            "        val oneHandedModeLandscape = enumList(\n"
+            '            R.string.one_handed_mode_landscape, "one_handed_mode_landscape", OneHandedMode.Off\n'
+            "        )\n\n"
+            "        val oneHandedWidthPercentLandscape = int(\n"
+            '            R.string.one_handed_width_percent_landscape, "one_handed_width_percent_landscape", 52, 32, 97, "%"\n'
+            "        ) { oneHandedModeLandscape.getValue() != OneHandedMode.Off }\n\n"
+            "        val oneHandedHorizontalBiasLandscape = int(\n"
+            '            R.string.one_handed_horizontal_bias_landscape, "one_handed_horizontal_bias_landscape", 100, 0, 100, "%"\n'
+            "        ) { oneHandedModeLandscape.getValue() != OneHandedMode.Off }\n\n"
             "        val tapHeatmapMode = enumList(\n"
             '            R.string.tap_heatmap_mode, "tap_heatmap_mode", TapHeatmapMode.Standard\n'
             "        )\n\n"
@@ -1025,7 +1052,10 @@ def apply_all(
             "    private val keyboardBottomPaddingLandscape = keyboardPrefs.keyboardBottomPaddingLandscape\n"
             "    private val oneHandedMode = keyboardPrefs.oneHandedMode\n"
             "    private val oneHandedWidthPercent = keyboardPrefs.oneHandedWidthPercent\n"
-            "    private val oneHandedHorizontalBias = keyboardPrefs.oneHandedHorizontalBias\n\n"
+            "    private val oneHandedHorizontalBias = keyboardPrefs.oneHandedHorizontalBias\n"
+            "    private val oneHandedModeLandscape = keyboardPrefs.oneHandedModeLandscape\n"
+            "    private val oneHandedWidthPercentLandscape = keyboardPrefs.oneHandedWidthPercentLandscape\n"
+            "    private val oneHandedHorizontalBiasLandscape = keyboardPrefs.oneHandedHorizontalBiasLandscape\n\n"
             "    private val advancedPrefs = AppPrefs.getInstance().advanced\n"
             "    private val keyboardHeightPercentBase = advancedPrefs.keyboardHeightPercentBase\n\n"
             "    private val keyboardSizePrefs = listOf(\n"
@@ -1038,6 +1068,9 @@ def apply_all(
             "        oneHandedMode,\n"
             "        oneHandedWidthPercent,\n"
             "        oneHandedHorizontalBias,\n"
+            "        oneHandedModeLandscape,\n"
+            "        oneHandedWidthPercentLandscape,\n"
+            "        oneHandedHorizontalBiasLandscape,\n"
             "        keyboardHeightPercentBase,\n"
             "    )\n",
         )
@@ -1118,6 +1151,18 @@ def apply_all(
             "                oneHandedHorizontalBias.setValue(100 - b)\n"
             "                suppressSizeUpdate = false\n"
             "            }\n"
+            "        } else if (key == oneHandedModeLandscape.key) {\n"
+            "            val m = oneHandedModeLandscape.getValue()\n"
+            "            val b = oneHandedHorizontalBiasLandscape.getValue()\n"
+            "            if (m == OneHandedMode.Left && b > 50) {\n"
+            "                suppressSizeUpdate = true\n"
+            "                oneHandedHorizontalBiasLandscape.setValue(100 - b)\n"
+            "                suppressSizeUpdate = false\n"
+            "            } else if (m == OneHandedMode.Right && b < 50) {\n"
+            "                suppressSizeUpdate = true\n"
+            "                oneHandedHorizontalBiasLandscape.setValue(100 - b)\n"
+            "                suppressSizeUpdate = false\n"
+            "            }\n"
             "        }\n"
             "        if (keyboardSizePrefs.any { it.key == key }) {\n"
             "            updateKeyboardSize()\n"
@@ -1136,7 +1181,8 @@ def apply_all(
             "        onClearPreviewTransform = { clearResizePreviewTransform() },\n"
             "        onCommitGeometry = { geom -> commitOneHandedGeometry(geom) },\n"
             "        onResetGeometry = { resetOneHandedGeometry() },\n"
-            "        onFinishResize = { exitResizeMode() }\n"
+            "        onFinishResize = { exitResizeMode() },\n"
+            "        isLandscapeProvider = { isLandscapeOrientation() }\n"
             "    )\n",
         )
     )
@@ -1245,17 +1291,18 @@ def apply_all(
             "        preedit.ui.root.setPadding(sidePadding, 0, sidePadding, 0)\n"
             "        kawaiiBar.view.setPadding(sidePadding, 0, sidePadding, 0)\n"
             "    }\n",
-            "        // MoranSwipe M4 free one-handed layout & sidebars\n"
-            "        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE\n"
-            "        val mode = if (isLandscape) OneHandedMode.Off else oneHandedMode.getValue()\n"
+            "        // MoranSwipe M4 free one-handed layout & sidebars (portrait & landscape/tablet independent)\n"
+            "        val isLandscape = isLandscapeOrientation()\n"
+            "        val mode = activeOneHandedModePref().getValue()\n"
             "        val screenW = resources.displayMetrics.widthPixels\n"
             "        val pad = MoranOneHandedLayout.computePaddingPx(\n"
             "            screenWidthPx = screenW,\n"
             "            mode = mode,\n"
-            "            widthPercent = oneHandedWidthPercent.getValue(),\n"
-            "            horizontalBiasPercent = oneHandedHorizontalBias.getValue(),\n"
+            "            widthPercent = activeOneHandedWidthPref().getValue(),\n"
+            "            horizontalBiasPercent = activeOneHandedBiasPref().getValue(),\n"
             "            defaultSidePaddingPx = keyboardSidePaddingPx,\n"
-            "            minSideBarWidthPx = dp(44)\n"
+            "            minSideBarWidthPx = dp(44),\n"
+            "            isLandscape = isLandscape\n"
             "        )\n"
             "        val leftPad = pad.leftPadPx\n"
             "        val rightPad = pad.rightPadPx\n"
@@ -1294,39 +1341,52 @@ def apply_all(
             "        preedit.ui.root.setPadding(leftPad, 0, rightPad, 0)\n"
             "        kawaiiBar.view.setPadding(leftPad, 0, rightPad, 0)\n"
             "    }\n\n"
+            "    private fun isLandscapeOrientation(): Boolean =\n"
+            "        resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE\n\n"
+            "    private fun activeOneHandedModePref() =\n"
+            "        if (isLandscapeOrientation()) oneHandedModeLandscape else oneHandedMode\n\n"
+            "    private fun activeOneHandedWidthPref() =\n"
+            "        if (isLandscapeOrientation()) oneHandedWidthPercentLandscape else oneHandedWidthPercent\n\n"
+            "    private fun activeOneHandedBiasPref() =\n"
+            "        if (isLandscapeOrientation()) oneHandedHorizontalBiasLandscape else oneHandedHorizontalBias\n\n"
+            "    private fun activeHeightPercentPref() =\n"
+            "        if (isLandscapeOrientation()) keyboardHeightPercentLandscape else keyboardHeightPercent\n\n"
+            "    private fun activeBottomPaddingPref() =\n"
+            "        if (isLandscapeOrientation()) keyboardBottomPaddingLandscape else keyboardBottomPadding\n\n"
             "    private fun currentGeometry(): OneHandedGeometry = OneHandedGeometry(\n"
-            "        mode = oneHandedMode.getValue(),\n"
-            "        widthPercent = oneHandedWidthPercent.getValue(),\n"
-            "        heightPercent = keyboardHeightPercent.getValue(),\n"
-            "        horizontalBiasPercent = oneHandedHorizontalBias.getValue(),\n"
-            "        bottomPaddingDp = keyboardBottomPadding.getValue()\n"
+            "        mode = activeOneHandedModePref().getValue(),\n"
+            "        widthPercent = activeOneHandedWidthPref().getValue(),\n"
+            "        heightPercent = activeHeightPercentPref().getValue(),\n"
+            "        horizontalBiasPercent = activeOneHandedBiasPref().getValue(),\n"
+            "        bottomPaddingDp = activeBottomPaddingPref().getValue()\n"
             "    )\n\n"
             "    private fun expandToFullWidth() {\n"
-            "        oneHandedMode.setValue(OneHandedMode.Off)\n"
+            "        activeOneHandedModePref().setValue(OneHandedMode.Off)\n"
             "    }\n\n"
-            "    /** 工具栏一键按钮：全宽态直接一步恢复上次单手模式；已在单手态则直接进入自由调整框。 */\n"
+            "    /** 工具栏一键按钮（横竖屏独立记忆）：全宽态一步恢复上次单手模式；已在单手态则进入自由调整框。 */\n"
             "    fun quickEnterOneHandedOrResize() {\n"
-            "        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) return\n"
-            "        if (oneHandedMode.getValue() == OneHandedMode.Off) {\n"
-            "            val targetMode = MoranOneHandedLayout.restoreOneHandedMode(oneHandedHorizontalBias.getValue())\n"
-            "            oneHandedMode.setValue(targetMode)\n"
+            "        val modePref = activeOneHandedModePref()\n"
+            "        if (modePref.getValue() == OneHandedMode.Off) {\n"
+            "            val targetMode = MoranOneHandedLayout.restoreOneHandedMode(activeOneHandedBiasPref().getValue())\n"
+            "            modePref.setValue(targetMode)\n"
             "        } else {\n"
             "            enterResizeMode()\n"
             "        }\n"
             "    }\n\n"
             "    private fun flipOneHandedSide() {\n"
+            "        val modePref = activeOneHandedModePref()\n"
+            "        val biasPref = activeOneHandedBiasPref()\n"
             "        val (newMode, newBias) = MoranOneHandedLayout.flipHand(\n"
-            "            oneHandedMode.getValue(),\n"
-            "            oneHandedHorizontalBias.getValue()\n"
+            "            modePref.getValue(),\n"
+            "            biasPref.getValue()\n"
             "        )\n"
             "        suppressSizeUpdate = true\n"
-            "        oneHandedMode.setValue(newMode)\n"
-            "        oneHandedHorizontalBias.setValue(newBias)\n"
+            "        modePref.setValue(newMode)\n"
+            "        biasPref.setValue(newBias)\n"
             "        suppressSizeUpdate = false\n"
             "        updateKeyboardSize()\n"
             "    }\n\n"
             "    fun enterResizeMode() {\n"
-            "        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) return\n"
             "        if (isResizeModeActive) return\n"
             "        isResizeModeActive = true\n"
             "        leftPaddingSpace.setButtonsVisible(false)\n"
@@ -1399,24 +1459,25 @@ def apply_all(
             "        }\n"
             "    }\n\n"
             "    private fun commitOneHandedGeometry(geom: OneHandedGeometry) {\n"
+            "        val isLand = isLandscapeOrientation()\n"
             "        suppressSizeUpdate = true\n"
-            "        oneHandedMode.setValue(geom.mode)\n"
+            "        activeOneHandedModePref().setValue(geom.mode)\n"
             "        if (geom.mode != OneHandedMode.Off) {\n"
-            "            oneHandedWidthPercent.setValue(\n"
+            "            activeOneHandedWidthPref().setValue(\n"
             "                geom.widthPercent.coerceIn(\n"
-            "                    MoranOneHandedLayout.MIN_WIDTH_PERCENT,\n"
+            "                    MoranOneHandedLayout.minWidthPercent(isLand),\n"
             "                    MoranOneHandedLayout.MAX_ONE_HANDED_WIDTH_PERCENT\n"
             "                )\n"
             "            )\n"
-            "            oneHandedHorizontalBias.setValue(geom.horizontalBiasPercent.coerceIn(0, 100))\n"
+            "            activeOneHandedBiasPref().setValue(geom.horizontalBiasPercent.coerceIn(0, 100))\n"
             "        }\n"
-            "        keyboardHeightPercent.setValue(\n"
+            "        activeHeightPercentPref().setValue(\n"
             "            geom.heightPercent.coerceIn(\n"
-            "                MoranOneHandedLayout.MIN_HEIGHT_PERCENT,\n"
-            "                MoranOneHandedLayout.MAX_HEIGHT_PERCENT\n"
+            "                MoranOneHandedLayout.minHeightPercent(isLand),\n"
+            "                MoranOneHandedLayout.maxHeightPercent(isLand)\n"
             "            )\n"
             "        )\n"
-            "        keyboardBottomPadding.setValue(\n"
+            "        activeBottomPaddingPref().setValue(\n"
             "            geom.bottomPaddingDp.coerceIn(\n"
             "                MoranOneHandedLayout.MIN_BOTTOM_PADDING_DP,\n"
             "                MoranOneHandedLayout.MAX_BOTTOM_PADDING_DP\n"
@@ -1427,7 +1488,7 @@ def apply_all(
             "        post { syncResizeOverlayToCurrentBounds() }\n"
             "    }\n\n"
             "    private fun resetOneHandedGeometry() {\n"
-            "        commitOneHandedGeometry(MoranOneHandedLayout.defaultGeometry())\n"
+            "        commitOneHandedGeometry(MoranOneHandedLayout.defaultGeometry(isLandscapeOrientation()))\n"
             "    }\n",
         )
     )
@@ -1525,34 +1586,40 @@ def apply_all(
             "                kawaiiBar.dismissEnglishSwipeCandidates()\n"
             "            }\n"
             "            swipePreviewBanner.updateState(text, cancelArmed)\n"
-            "        }\n",
-        )
-    )
-    print(
-        patch_once(
-            input_view,
-            "kawaiiBar.onEnglishCandidatesChanged =",
-            "        kawaiiBar.onSwipePreviewChanged = { text, cancelArmed -> swipePreviewBanner.updateState(text, cancelArmed) }\n",
-            "        kawaiiBar.onSwipePreviewChanged = { text, cancelArmed ->\n"
-            "            if (text != null || cancelArmed) {\n"
-            "                kawaiiBar.dismissEnglishSwipeCandidates()\n"
-            "            }\n"
-            "            swipePreviewBanner.updateState(text, cancelArmed)\n"
             "        }\n"
             "        kawaiiBar.onEnglishCandidatesChanged = { state -> englishCandidateBar.updateState(state) }\n",
         )
     )
-    print(
-        patch_once(
-            input_view,
-            "kawaiiBar.onEnglishCandidatesChanged =",
-            "            swipePreviewBanner.updateState(text, cancelArmed)\n"
-            "        }\n",
-            "            swipePreviewBanner.updateState(text, cancelArmed)\n"
-            "        }\n"
-            "        kawaiiBar.onEnglishCandidatesChanged = { state -> englishCandidateBar.updateState(state) }\n",
-        )
-    )
+    if "kawaiiBar.onEnglishCandidatesChanged =" not in input_view.read_text(encoding="utf-8"):
+        iv_txt = input_view.read_text(encoding="utf-8")
+        old_single = "        kawaiiBar.onSwipePreviewChanged = { text, cancelArmed -> swipePreviewBanner.updateState(text, cancelArmed) }\n"
+        if old_single in iv_txt:
+            print(
+                patch_once(
+                    input_view,
+                    "kawaiiBar.onEnglishCandidatesChanged =",
+                    old_single,
+                    "        kawaiiBar.onSwipePreviewChanged = { text, cancelArmed ->\n"
+                    "            if (text != null || cancelArmed) {\n"
+                    "                kawaiiBar.dismissEnglishSwipeCandidates()\n"
+                    "            }\n"
+                    "            swipePreviewBanner.updateState(text, cancelArmed)\n"
+                    "        }\n"
+                    "        kawaiiBar.onEnglishCandidatesChanged = { state -> englishCandidateBar.updateState(state) }\n",
+                )
+            )
+        else:
+            print(
+                patch_once(
+                    input_view,
+                    "kawaiiBar.onEnglishCandidatesChanged =",
+                    "            swipePreviewBanner.updateState(text, cancelArmed)\n"
+                    "        }\n",
+                    "            swipePreviewBanner.updateState(text, cancelArmed)\n"
+                    "        }\n"
+                    "        kawaiiBar.onEnglishCandidatesChanged = { state -> englishCandidateBar.updateState(state) }\n",
+                )
+            )
     print(
         patch_once(
             input_view,
@@ -1750,21 +1817,24 @@ def apply_all(
             "        layoutContextProvider = { alphaW, alphaH ->\n"
             "            val dm = context.resources.displayMetrics\n"
             "            val kp = AppPrefs.getInstance().keyboard\n"
+            "            val isLand = context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE\n"
             "            MoranKeyboardContext(\n"
             "                screenW = dm.widthPixels,\n"
             "                screenH = dm.heightPixels,\n"
             "                density = dm.density,\n"
             "                alphaW = alphaW,\n"
             "                alphaH = alphaH,\n"
-            "                oneHandedMode = kp.oneHandedMode.getValue().name,\n"
-            "                widthPercent = kp.oneHandedWidthPercent.getValue(),\n"
-            "                heightPercent = kp.keyboardHeightPercent.getValue(),\n"
-            "                horizontalBias = kp.oneHandedHorizontalBias.getValue(),\n"
-            "                bottomPaddingDp = kp.keyboardBottomPadding.getValue()\n"
+            "                oneHandedMode = (if (isLand) kp.oneHandedModeLandscape else kp.oneHandedMode).getValue().name,\n"
+            "                widthPercent = (if (isLand) kp.oneHandedWidthPercentLandscape else kp.oneHandedWidthPercent).getValue(),\n"
+            "                heightPercent = (if (isLand) kp.keyboardHeightPercentLandscape else kp.keyboardHeightPercent).getValue(),\n"
+            "                horizontalBias = (if (isLand) kp.oneHandedHorizontalBiasLandscape else kp.oneHandedHorizontalBias).getValue(),\n"
+            "                bottomPaddingDp = (if (isLand) kp.keyboardBottomPaddingLandscape else kp.keyboardBottomPadding).getValue()\n"
             "            )\n"
             "        }\n"
             "        oneHandedBucketProvider = {\n"
-            "            TapBiasBucket.fromOneHandedModeName(AppPrefs.getInstance().keyboard.oneHandedMode.getValue().name)\n"
+            "            val kp = AppPrefs.getInstance().keyboard\n"
+            "            val isLand = context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE\n"
+            "            TapBiasBucket.fromOneHandedModeName((if (isLand) kp.oneHandedModeLandscape else kp.oneHandedMode).getValue().name)\n"
             "        }\n"
             "        onLetterTapSample = { sample ->\n"
             "            telemetryRecorder.onLetterTapSample(sample)\n"
@@ -1821,8 +1891,9 @@ def apply_all(
             "        lastBrokenEvalCode = prefix\n"
             "        val xs = DoubleArray(prefix.length) { tapStrokeBuffer[it].normX }\n"
             "        val ys = DoubleArray(prefix.length) { tapStrokeBuffer[it].normY }\n"
+            "        val isLandBroken = context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE\n"
             "        val bucket = TapBiasBucket.fromOneHandedModeName(\n"
-            "            AppPrefs.getInstance().keyboard.oneHandedMode.getValue().name\n"
+            "            (if (isLandBroken) AppPrefs.getInstance().keyboard.oneHandedModeLandscape else AppPrefs.getInstance().keyboard.oneHandedMode).getValue().name\n"
             "        )\n"
             "        val best = corrector.redecodeBrokenCode(\n"
             "            tapXsNorm = xs,\n"
@@ -2078,12 +2149,7 @@ def apply_all(
         patch_once(
             text_kb,
             "onEnglishSwipeDecoded =",
-            "        oneHandedBucketProvider = {\n"
-            "            TapBiasBucket.fromOneHandedModeName(AppPrefs.getInstance().keyboard.oneHandedMode.getValue().name)\n"
-            "        }\n",
-            "        oneHandedBucketProvider = {\n"
-            "            TapBiasBucket.fromOneHandedModeName(AppPrefs.getInstance().keyboard.oneHandedMode.getValue().name)\n"
-            "        }\n"
+            "        onLetterTapSample = { sample ->\n",
             "        capsModeProvider = {\n"
             "            when (capsState) {\n"
             "                CapsState.Once -> MoranEnglishSwipeHelper.CAPS_ONCE\n"
@@ -2110,7 +2176,8 @@ def apply_all(
             "                    KeyActionListener.Source.Keyboard\n"
             "                )\n"
             "            }\n"
-            "        }\n",
+            "        }\n"
+            "        onLetterTapSample = { sample ->\n",
         )
     )
     # 兼容 v0.6.1 初版补丁树：将单英文词回调升级为 Top-4 去重多候选列表

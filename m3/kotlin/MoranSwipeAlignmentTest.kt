@@ -1387,4 +1387,68 @@ class MoranSwipeAlignmentTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun testLandscapeAndTabletOneHandedLayout() {
+        // 1) 竖屏下限保持 60% 不退化
+        val portPad = MoranOneHandedLayout.computePaddingPx(
+            screenWidthPx = 1080,
+            mode = org.fcitx.fcitx5.android.input.keyboard.OneHandedMode.Right,
+            widthPercent = 40,
+            horizontalBiasPercent = 100,
+            defaultSidePaddingPx = 0,
+            minSideBarWidthPx = 100,
+            isLandscape = false
+        )
+        assertEquals(432, portPad.leftPadPx) // 1080 * (1 - 0.60)
+        assertEquals(0, portPad.rightPadPx)
+        assertTrue(portPad.showLeftSideBar)
+
+        // 2) 平板横屏 2560px 允许缩窄至 32%（靠右 / 居中 / 靠左），侧边栏自动匹配留白侧
+        val tabRight = MoranOneHandedLayout.computePaddingPx(
+            screenWidthPx = 2560,
+            mode = org.fcitx.fcitx5.android.input.keyboard.OneHandedMode.Right,
+            widthPercent = 42,
+            horizontalBiasPercent = 100,
+            defaultSidePaddingPx = 0,
+            minSideBarWidthPx = 88,
+            isLandscape = true
+        )
+        val expectedKbd = Math.round(2560 * 0.42f)
+        assertEquals(2560 - expectedKbd, tabRight.leftPadPx)
+        assertEquals(0, tabRight.rightPadPx)
+        assertTrue(tabRight.showLeftSideBar)
+        assertFalse(tabRight.showRightSideBar)
+
+        val tabMin = MoranOneHandedLayout.computePaddingPx(
+            screenWidthPx = 2560,
+            mode = org.fcitx.fcitx5.android.input.keyboard.OneHandedMode.Left,
+            widthPercent = 20, // 钳制在 32%
+            horizontalBiasPercent = 0,
+            defaultSidePaddingPx = 0,
+            minSideBarWidthPx = 88,
+            isLandscape = true
+        )
+        assertEquals(0, tabMin.leftPadPx)
+        assertEquals(2560 - Math.round(2560 * 0.32f), tabMin.rightPadPx)
+        assertTrue(tabMin.showRightSideBar)
+
+        // 3) 横屏拖拽矩形反推几何参数：支持 38% 宽度与 62% 横屏高度
+        val geom = MoranOneHandedLayout.rectToGeometry(
+            left = 2560f * 0.62f,
+            right = 2560f,
+            top = 1600f - (1600f * 0.62f + 120f),
+            bottom = 1600f,
+            screenWidthPx = 2560,
+            heightBasePx = 1600,
+            barHeightPx = 120,
+            bottomAnchorY = 1600f,
+            density = 2.0f,
+            isLandscape = true
+        )
+        assertEquals(org.fcitx.fcitx5.android.input.keyboard.OneHandedMode.Right, geom.mode)
+        assertEquals(38, geom.widthPercent)
+        assertEquals(62, geom.heightPercent)
+        assertEquals(100, geom.horizontalBiasPercent)
+    }
 }

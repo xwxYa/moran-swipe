@@ -44,7 +44,8 @@ class MoranOneHandedResizeOverlayView(
     private val onClearPreviewTransform: () -> Unit,
     private val onCommitGeometry: (OneHandedGeometry) -> Unit,
     private val onResetGeometry: () -> Unit,
-    private val onFinishResize: () -> Unit
+    private val onFinishResize: () -> Unit,
+    private val isLandscapeProvider: () -> Boolean = { false }
 ) : View(context) {
 
     private enum class DragMode {
@@ -426,9 +427,10 @@ class MoranOneHandedResizeOverlayView(
         val barH = getBarHeightPx().toFloat()
         val bottomAnchorY = getBottomAnchorY()
 
-        val minW = sw * (MoranOneHandedLayout.MIN_WIDTH_PERCENT / 100f)
-        val minH = hb * (MoranOneHandedLayout.MIN_HEIGHT_PERCENT / 100f) + barH
-        val maxH = hb * (MoranOneHandedLayout.MAX_HEIGHT_PERCENT / 100f) + barH
+        val isLand = isLandscapeProvider()
+        val minW = sw * (MoranOneHandedLayout.minWidthPercent(isLand) / 100f)
+        val minH = hb * (MoranOneHandedLayout.minHeightPercent(isLand) / 100f) + barH
+        val maxH = hb * (MoranOneHandedLayout.maxHeightPercent(isLand) / 100f) + barH
         val maxLiftPx = MoranOneHandedLayout.MAX_BOTTOM_PADDING_DP * density
         val minBottomY = (bottomAnchorY - maxLiftPx).coerceAtLeast(minH + dp(24f))
 
@@ -525,7 +527,8 @@ class MoranOneHandedResizeOverlayView(
             heightBasePx = getHeightBasePx(),
             barHeightPx = getBarHeightPx(),
             bottomAnchorY = getBottomAnchorY(),
-            density = density
+            density = density,
+            isLandscape = isLandscapeProvider()
         )
     }
 

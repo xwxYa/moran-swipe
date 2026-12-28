@@ -173,6 +173,9 @@ class MoranOneHandedSideBar(
     private val onEnterResize: () -> Unit
 ) : FrameLayout(context) {
 
+    private val maxColumnWidthPx = context.dp(68)
+    private val edgeMarginPx = context.dp(4)
+
     private val buttonsColumn = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
@@ -242,6 +245,38 @@ class MoranOneHandedSideBar(
             buttonsColumn,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER)
         )
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val availW = MeasureSpec.getSize(widthMeasureSpec)
+        val lp = buttonsColumn.layoutParams as LayoutParams
+        if (availW > maxColumnWidthPx) {
+            val dockGravity = if (isLeftSide) {
+                Gravity.END or Gravity.CENTER_VERTICAL
+            } else {
+                Gravity.START or Gravity.CENTER_VERTICAL
+            }
+            val startMargin = if (isLeftSide) 0 else edgeMarginPx
+            val endMargin = if (isLeftSide) edgeMarginPx else 0
+            if (lp.width != maxColumnWidthPx || lp.gravity != dockGravity ||
+                lp.marginStart != startMargin || lp.marginEnd != endMargin
+            ) {
+                lp.width = maxColumnWidthPx
+                lp.gravity = dockGravity
+                lp.marginStart = startMargin
+                lp.marginEnd = endMargin
+                buttonsColumn.layoutParams = lp
+            }
+        } else if (lp.width != LayoutParams.MATCH_PARENT || lp.gravity != Gravity.CENTER ||
+            lp.marginStart != 0 || lp.marginEnd != 0
+        ) {
+            lp.width = LayoutParams.MATCH_PARENT
+            lp.gravity = Gravity.CENTER
+            lp.marginStart = 0
+            lp.marginEnd = 0
+            buttonsColumn.layoutParams = lp
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     fun setButtonsVisible(visible: Boolean) {
