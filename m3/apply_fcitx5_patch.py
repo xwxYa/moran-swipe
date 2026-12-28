@@ -50,6 +50,7 @@ def apply_all(
         "MoranSwipeFeatures.kt",
         "MoranBinaryTrie.kt",
         "MoranPersonalAdaptation.kt",
+        "MoranPackageImporter.kt",
         "MoranOnnxEngine.kt",
         "MoranSwipeOverlayView.kt",
         "MoranSwipeCoordinator.kt",
@@ -505,6 +506,28 @@ def apply_all(
                 '    <string name="tap_adaptive_bias_reset_toast">已重設單點與滑行本機拇指偏置（個人活詞典已保留）</string>\n',
             )
         )
+        # v0.7.1 繁中一键导入魔然方案与词辅推荐配置词条
+        print(
+            patch_once(
+                zh_tw_strings,
+                'name="moran_quick_setup_category"',
+                '</resources>',
+                '    <string name="moran_quick_setup_category">魔然方案與資產</string>\n'
+                '    <string name="moran_import_package_title">一鍵匯入魔然方案 / 模型</string>\n'
+                '    <string name="moran_import_package_summary">選取 .zip 魔然方案包、.gram 語法模型或 .onnx / .bin 滑行資產，匯入後自動部署中州韻</string>\n'
+                '    <string name="moran_apply_mobile_custom_title">寫入行動端詞輔推薦設定</string>\n'
+                '    <string name="moran_apply_mobile_custom_summary">產生 moran.custom.yaml，開啟詞輔與出簡讓全並隱藏佔寬提示（舊檔自動備份）</string>\n'
+                '    <string name="moran_apply_mobile_custom_confirm">將在 data/rime/ 寫入行動端推薦 moran.custom.yaml（原檔自動備份為 .bak）並重新部署中州韻，是否繼續？</string>\n'
+                '    <string name="moran_import_ask_mobile_custom_title">魔然方案匯入完成</string>\n'
+                '    <string name="moran_import_ask_mobile_custom_msg">已匯入 %1$d 個檔案並觸發中州韻部署。是否同時套用行動端推薦詞輔設定（隱藏佔寬提示並開啟詞輔）？</string>\n'
+                '    <string name="moran_import_missing_rime_plugin">已匯入 %1$d 個魔然檔案，但尚未偵測到官方 plugin.rime 外掛；請先安裝 fcitx5-android 0.1.3 的 plugin.rime 並啟用中州韻。</string>\n'
+                '    <string name="moran_import_done_rime">已匯入 %1$d 個檔案（%2$s），正在部署中州韻</string>\n'
+                '    <string name="moran_import_done_asset">已熱載入 %1$s，立即生效</string>\n'
+                '    <string name="moran_apply_mobile_custom_done">已寫入行動端 moran.custom.yaml 並觸發中州韻部署</string>\n'
+                '    <string name="moran_import_failed">匯入失敗：%1$s</string>\n'
+                '</resources>',
+            )
+        )
         # 同步刷新繁中已有摘要文案：明示重設偏置不影響活詞典、劃出鍵盤外四邊皆可取消
         tw_txt = zh_tw_strings.read_text(encoding="utf-8")
         tw_new = tw_txt.replace(
@@ -546,6 +569,50 @@ def apply_all(
             if sn != st:
                 sp.write_text(sn, encoding="utf-8", newline="\n")
                 print(f"UPDATED: {sp.parent.name}/strings.xml summaries")
+
+    # 4.6) 简中与英文 v0.7.1 一键导入魔然方案与手机端词辅推荐配置词条
+    print(
+        patch_once(
+            app_res / "values-zh-rCN/strings.xml",
+            'name="moran_quick_setup_category"',
+            '</resources>',
+            '    <string name="moran_quick_setup_category">魔然方案与资产</string>\n'
+            '    <string name="moran_import_package_title">一键导入魔然方案 / 模型</string>\n'
+            '    <string name="moran_import_package_summary">选取 .zip 魔然方案包、.gram 语法模型或 .onnx / .bin 滑行资产，导入后自动部署中州韵</string>\n'
+            '    <string name="moran_apply_mobile_custom_title">写入手机端词辅推荐配置</string>\n'
+            '    <string name="moran_apply_mobile_custom_summary">生成 moran.custom.yaml，开启词辅与出简让全并隐藏占宽提示（旧文件自动备份）</string>\n'
+            '    <string name="moran_apply_mobile_custom_confirm">将在 data/rime/ 写入手机端推荐 moran.custom.yaml（原文件自动备份为 .bak）并重新部署中州韵，是否继续？</string>\n'
+            '    <string name="moran_import_ask_mobile_custom_title">魔然方案导入完成</string>\n'
+            '    <string name="moran_import_ask_mobile_custom_msg">已导入 %1$d 个文件并触发中州韵部署。是否同时应用手机端推荐词辅配置（隐藏占宽提示并开启词辅）？</string>\n'
+            '    <string name="moran_import_missing_rime_plugin">已导入 %1$d 个魔然文件，但未检测到官方 plugin.rime 插件；请先安装 fcitx5-android 0.1.3 的 plugin.rime 并启用中州韵。</string>\n'
+            '    <string name="moran_import_done_rime">已导入 %1$d 个文件（%2$s），正在部署中州韵</string>\n'
+            '    <string name="moran_import_done_asset">已热加载 %1$s，立即生效</string>\n'
+            '    <string name="moran_apply_mobile_custom_done">已写入手机端 moran.custom.yaml 并触发中州韵部署</string>\n'
+            '    <string name="moran_import_failed">导入失败：%1$s</string>\n'
+            '</resources>',
+        )
+    )
+    print(
+        patch_once(
+            app_res / "values/strings.xml",
+            'name="moran_quick_setup_category"',
+            '</resources>',
+            '    <string name="moran_quick_setup_category">Moran Schema &amp; Assets</string>\n'
+            '    <string name="moran_import_package_title">Import Moran Package / Model</string>\n'
+            '    <string name="moran_import_package_summary">Pick a Moran .zip schema pack, .gram language model, or .onnx / .bin swipe asset and auto-deploy Rime</string>\n'
+            '    <string name="moran_apply_mobile_custom_title">Apply Mobile Word-Aux Preset</string>\n'
+            '    <string name="moran_apply_mobile_custom_summary">Write moran.custom.yaml with word-aux &amp; clean candidate bar (backs up existing file)</string>\n'
+            '    <string name="moran_apply_mobile_custom_confirm">Write recommended mobile moran.custom.yaml into data/rime/ (existing file backed up to .bak) and redeploy Rime?</string>\n'
+            '    <string name="moran_import_ask_mobile_custom_title">Moran Schema Imported</string>\n'
+            '    <string name="moran_import_ask_mobile_custom_msg">Imported %1$d files and started Rime deployment. Also apply the recommended mobile word-aux preset?</string>\n'
+            '    <string name="moran_import_missing_rime_plugin">Imported %1$d Moran files, but official plugin.rime is not installed. Please install plugin.rime 0.1.3 and enable Rime.</string>\n'
+            '    <string name="moran_import_done_rime">Imported %1$d file(s) (%2$s), deploying Rime</string>\n'
+            '    <string name="moran_import_done_asset">Hot-loaded %1$s</string>\n'
+            '    <string name="moran_apply_mobile_custom_done">Wrote mobile moran.custom.yaml and redeployed Rime</string>\n'
+            '    <string name="moran_import_failed">Import failed: %1$s</string>\n'
+            '</resources>',
+        )
+    )
 
     # 5) AppPrefs.kt: 补齐滑行开关 + 轨迹风格四档 + 自由单手模式（宽 60..97% + 水平偏移 0..100%）
     app_prefs = app_java / "data/prefs/AppPrefs.kt"
@@ -3200,6 +3267,193 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             "                is MoveSelectionAction -> {\n"
             "                    swipeCoordinator.clearEnglishUndo()\n"
             "                    when (backspaceSwipeState) {\n",
+        )
+    )
+    # 12) MainFragment.kt: 在首页顶部增加「魔然方案与资产」一键导入（.zip/.gram/.onnx/.bin）与手机端词辅推荐配置入口
+    main_frag = app_java / "ui/main/MainFragment.kt"
+    print(
+        patch_once(
+            main_frag,
+            "import org.fcitx.fcitx5.android.input.moran.MoranPackageImporter",
+            "import androidx.preference.PreferenceCategory\n",
+            "import androidx.activity.result.ActivityResultLauncher\n"
+            "import androidx.activity.result.contract.ActivityResultContracts\n"
+            "import androidx.appcompat.app.AlertDialog\n"
+            "import androidx.fragment.app.activityViewModels\n"
+            "import androidx.lifecycle.lifecycleScope\n"
+            "import androidx.preference.PreferenceCategory\n"
+            "import kotlinx.coroutines.Dispatchers\n"
+            "import kotlinx.coroutines.withContext\n"
+            "import org.fcitx.fcitx5.android.daemon.FcitxDaemon\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranOnnxEngine\n"
+            "import org.fcitx.fcitx5.android.input.moran.MoranPackageImporter\n"
+            "import org.fcitx.fcitx5.android.ui.common.withLoadingDialog\n"
+            "import org.fcitx.fcitx5.android.utils.queryFileName\n"
+            "import org.fcitx.fcitx5.android.utils.toast\n"
+            "import timber.log.Timber\n"
+            "import java.io.File\n",
+        )
+    )
+    print(
+        patch_once(
+            main_frag,
+            "private lateinit var moranImportLauncher",
+            "class MainFragment : PaddingPreferenceFragment() {\n",
+            "class MainFragment : PaddingPreferenceFragment() {\n\n"
+            "    private val viewModel: MainViewModel by activityViewModels()\n"
+            "    private lateinit var moranImportLauncher: ActivityResultLauncher<Array<String>>\n\n"
+            "    override fun onCreate(savedInstanceState: Bundle?) {\n"
+            "        super.onCreate(savedInstanceState)\n"
+            "        moranImportLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->\n"
+            "            if (uri == null) return@registerForActivityResult\n"
+            "            handleMoranPackageImport(uri)\n"
+            "        }\n"
+            "    }\n\n"
+            "    private suspend fun restartAndEnableRimeIfAvailable(): Boolean {\n"
+            "        withContext(Dispatchers.IO) {\n"
+            "            FcitxDaemon.startFcitx()\n"
+            "        }\n"
+            "        var rimeInstalled = false\n"
+            "        runCatching {\n"
+            "            viewModel.fcitx.runOnReady {\n"
+            "                val avail = availableIme()\n"
+            "                rimeInstalled = avail.any { it.uniqueName == \"rime\" }\n"
+            "                if (rimeInstalled) {\n"
+            "                    val enabled = enabledIme().map { it.uniqueName }\n"
+            "                    if (\"rime\" !in enabled) {\n"
+            "                        val next = ArrayList<String>(enabled.size + 2)\n"
+            "                        next.add(\"rime\")\n"
+            "                        for (u in enabled) {\n"
+            "                            if (u != \"pinyin\") next.add(u)\n"
+            "                        }\n"
+            "                        if (\"keyboard-us\" !in next) next.add(\"keyboard-us\")\n"
+            "                        setEnabledIme(next.toTypedArray())\n"
+            "                    }\n"
+            "                    activateIme(\"rime\")\n"
+            "                    save()\n"
+            "                }\n"
+            "            }\n"
+            "        }.onFailure { Timber.e(it, \"MoranImport: restartAndEnableRime failed\") }\n"
+            "        return rimeInstalled\n"
+            "    }\n\n"
+            "    private fun handleMoranPackageImport(uri: Uri) {\n"
+            "        val ctx = requireContext()\n"
+            "        val cr = ctx.contentResolver\n"
+            "        lifecycleScope.withLoadingDialog(ctx) {\n"
+            "            val displayName = cr.queryFileName(uri) ?: uri.lastPathSegment ?: \"moran.zip\"\n"
+            "            Timber.i(\"MoranImport: selected uri=%s displayName=%s\", uri, displayName)\n"
+            "            val extFiles = ctx.getExternalFilesDir(null)\n"
+            "            if (extFiles == null) {\n"
+            "                ctx.toast(getString(R.string.moran_import_failed, \"external storage unavailable\"))\n"
+            "                return@withLoadingDialog\n"
+            "            }\n"
+            "            val rimeDir = File(extFiles, \"data/rime\")\n"
+            "            val swipeDir = File(extFiles, \"moran-swipe\")\n"
+            "            val lower = displayName.lowercase()\n"
+            "            val needsFcitxRestart = lower.endsWith(\".zip\") || lower.endsWith(\".gram\")\n"
+            "            var tempFile: File? = null\n"
+            "            try {\n"
+            "                tempFile = withContext(Dispatchers.IO) {\n"
+            "                    val ins = cr.openInputStream(uri) ?: error(\"Cannot open selected file\")\n"
+            "                    ins.use { MoranPackageImporter.copyStreamToTemp(it, ctx.cacheDir) }\n"
+            "                }\n"
+            "                Timber.i(\"MoranImport: copied temp=%s bytes=%d\", tempFile.name, tempFile.length())\n"
+            "                if (needsFcitxRestart) {\n"
+            "                    withContext(Dispatchers.IO) { FcitxDaemon.stopFcitx() }\n"
+            "                }\n"
+            "                val res = withContext(Dispatchers.IO) {\n"
+            "                    MoranPackageImporter.importFromTempFile(displayName, tempFile, rimeDir, swipeDir)\n"
+            "                }\n"
+            "                Timber.i(\"MoranImport: success %s\", res)\n"
+            "                if (needsFcitxRestart) {\n"
+            "                    val rimeReady = restartAndEnableRimeIfAvailable()\n"
+            "                    if (!rimeReady) {\n"
+            "                        AlertDialog.Builder(ctx)\n"
+            "                            .setTitle(R.string.moran_import_ask_mobile_custom_title)\n"
+            "                            .setMessage(getString(R.string.moran_import_missing_rime_plugin, res.importedFiles))\n"
+            "                            .setPositiveButton(android.R.string.ok, null)\n"
+            "                            .show()\n"
+            "                    } else if (res.kind == MoranPackageImporter.ImportKind.MORAN_ZIP && res.hasMoranSchema) {\n"
+            "                        AlertDialog.Builder(ctx)\n"
+            "                            .setTitle(R.string.moran_import_ask_mobile_custom_title)\n"
+            "                            .setMessage(getString(R.string.moran_import_ask_mobile_custom_msg, res.importedFiles))\n"
+            "                            .setPositiveButton(android.R.string.ok) { _, _ -> applyMobileCustomPreset() }\n"
+            "                            .setNegativeButton(android.R.string.cancel, null)\n"
+            "                            .show()\n"
+            "                    } else {\n"
+            "                        ctx.toast(getString(R.string.moran_import_done_rime, res.importedFiles, res.targetFileName))\n"
+            "                    }\n"
+            "                } else {\n"
+            "                    MoranOnnxEngine.getInstance(ctx).warmupAsync()\n"
+            "                    ctx.toast(getString(R.string.moran_import_done_asset, res.targetFileName))\n"
+            "                }\n"
+            "            } catch (e: Exception) {\n"
+            "                Timber.e(e, \"MoranImport: failed for %s\", displayName)\n"
+            "                if (needsFcitxRestart) {\n"
+            "                    withContext(Dispatchers.IO) { runCatching { FcitxDaemon.startFcitx() } }\n"
+            "                }\n"
+            "                AlertDialog.Builder(ctx)\n"
+            "                    .setTitle(R.string.moran_import_package_title)\n"
+            "                    .setMessage(getString(R.string.moran_import_failed, e.message ?: e.javaClass.simpleName))\n"
+            "                    .setPositiveButton(android.R.string.ok, null)\n"
+            "                    .show()\n"
+            "            } finally {\n"
+            "                tempFile?.delete()\n"
+            "            }\n"
+            "        }\n"
+            "    }\n\n"
+            "    private fun applyMobileCustomPreset() {\n"
+            "        val ctx = requireContext()\n"
+            "        lifecycleScope.withLoadingDialog(ctx) {\n"
+            "            val extFiles = ctx.getExternalFilesDir(null) ?: return@withLoadingDialog\n"
+            "            val rimeDir = File(extFiles, \"data/rime\")\n"
+            "            try {\n"
+            "                withContext(Dispatchers.IO) { FcitxDaemon.stopFcitx() }\n"
+            "                withContext(Dispatchers.IO) {\n"
+            "                    MoranPackageImporter.applyMobileMoranCustomYaml(rimeDir)\n"
+            "                }\n"
+            "                restartAndEnableRimeIfAvailable()\n"
+            "                ctx.toast(getString(R.string.moran_apply_mobile_custom_done))\n"
+            "            } catch (e: Exception) {\n"
+            "                Timber.e(e, \"MoranImport: applyMobileCustomPreset failed\")\n"
+            "                withContext(Dispatchers.IO) { runCatching { FcitxDaemon.startFcitx() } }\n"
+            "                AlertDialog.Builder(ctx)\n"
+            "                    .setTitle(R.string.moran_apply_mobile_custom_title)\n"
+            "                    .setMessage(getString(R.string.moran_import_failed, e.message ?: e.javaClass.simpleName))\n"
+            "                    .setPositiveButton(android.R.string.ok, null)\n"
+            "                    .show()\n"
+            "            }\n"
+            "        }\n"
+            "    }\n",
+        )
+    )
+    print(
+        patch_once(
+            main_frag,
+            "R.string.moran_quick_setup_category",
+            '            addCategory("Fcitx") {\n',
+            '            addCategory(R.string.moran_quick_setup_category) {\n'
+            '                addPreference(\n'
+            '                    title = R.string.moran_import_package_title,\n'
+            '                    summary = R.string.moran_import_package_summary,\n'
+            '                    icon = R.drawable.ic_baseline_auto_awesome_24\n'
+            '                ) {\n'
+            '                    moranImportLauncher.launch(arrayOf("*/*"))\n'
+            '                }\n'
+            '                addPreference(\n'
+            '                    title = R.string.moran_apply_mobile_custom_title,\n'
+            '                    summary = R.string.moran_apply_mobile_custom_summary,\n'
+            '                    icon = R.drawable.ic_baseline_tune_24\n'
+            '                ) {\n'
+            '                    AlertDialog.Builder(requireContext())\n'
+            '                        .setTitle(R.string.moran_apply_mobile_custom_title)\n'
+            '                        .setMessage(R.string.moran_apply_mobile_custom_confirm)\n'
+            '                        .setPositiveButton(android.R.string.ok) { _, _ -> applyMobileCustomPreset() }\n'
+            '                        .setNegativeButton(android.R.string.cancel, null)\n'
+            '                        .show()\n'
+            '                }\n'
+            '            }\n'
+            '            addCategory("Fcitx") {\n',
         )
     )
     print("=== ALL M3 PATCHES APPLIED CLEANLY ===")

@@ -1272,4 +1272,119 @@ class MoranSwipeAlignmentTest {
         assertEquals(0, lex2.size())
         assertEquals(0, lex2.bigramSize())
     }
+
+    @Test
+    fun testPackageImporterZipStripsPrefixFiltersJunkAndWritesDefault() {
+        val tmpDir = java.nio.file.Files.createTempDirectory("moran_zip_test_").toFile()
+        try {
+            val zipFile = java.io.File(tmpDir, "moran-zrm.zip")
+            java.util.zip.ZipOutputStream(zipFile.outputStream()).use { zos ->
+                fun put(name: String, body: String) {
+                    zos.putNextEntry(java.util.zip.ZipEntry(name))
+                    zos.write(body.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                }
+                put("rime-moran-main/moran.schema.yaml", "schema:\n  schema_id: moran\n")
+                put("rime-moran-main/moran.base.dict.yaml", "name: moran.base\n...\n")
+                put("rime-moran-main/lua/moran_aux.lua", "-- lua\n")
+                put("rime-moran-main/weasel.custom.yaml", "patch: {}\n")
+                put("rime-moran-main/installation.yaml", "distribution_code_name: Weasel\n")
+                put("rime-moran-main/build/moran.prism.bin", "stale")
+                put("rime-moran-main/moran.userdb/000001.ldb", "userdb")
+                put("../evil_escape.yaml", "zip slip attempt")
+                put("__MACOSX/._moran.schema.yaml", "junk")
+            }
+
+            val rimeDir = java.io.File(tmpDir, "rime")
+            val staleBuild = java.io.File(rimeDir, "build")
+            staleBuild.mkdirs()
+            java.io.File(staleBuild, "old.bin").writeText("old")
+
+            val res = MoranPackageImporter.importFromTempFile(
+                displayName = "moran-zrm.zip",
+                tempFile = zipFile,
+                rimeDir = rimeDir,
+                swipeDir = java.io.File(tmpDir, "swipe")
+            )
+            assertEquals(MoranPackageImporter.ImportKind.MORAN_ZIP, res.kind)
+            assertEquals(3, res.importedFiles)
+            assertTrue(res.hasMoranSchema)
+            assertTrue(res.wroteDefaultCustom)
+            assertTrue(java.io.File(rimeDir, "moran.schema.yaml").isFile)
+            assertTrue(java.io.File(rimeDir, "lua/moran_aux.lua").isFile)
+            assertTrue(java.io.File(rimeDir, "default.custom.yaml").readText().contains("schema: moran"))
+            assertFalse(java.io.File(rimeDir, "weasel.custom.yaml").exists())
+            assertFalse(java.io.File(rimeDir, "installation.yaml").exists())
+            assertFalse(java.io.File(rimeDir, "build").exists())
+            assertFalse(java.io.File(tmpDir, "evil_escape.yaml").exists())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testPackageImporterGramOnnxAndTriesMagicValidation() {
+        val tmpDir = java.nio.file.Files.createTempDirectory("moran_asset_test_").toFile()
+        try {
+            val rimeDir = java.io.File(tmpDir, "rime")
+            val swipeDir = java.io.File(tmpDir, "swipe")
+
+            // 1) .gram 语法模型原名导入
+            val gram = java.io.File(tmpDir, "wanxiang-lts-zh-hans.gram")
+            gram.writeBytes(ByteArray(2048) { 0x42 })
+            val gramRes = MoranPackageImporter.importFromTempFile(gram.name, gram, rimeDir, swipeDir)
+            assertEquals(MoranPackageImporter.ImportKind.GRAM_MODEL, gramRes.kind)
+            assertTrue(java.io.File(rimeDir, "wanxiang-lts-zh-hans.gram").isFile)
+
+            // 2) 真实中/英 MRTRIE01 自动分流
+            val cnTrieSrc = resolveM3File("m3/assets/moran_trie_public.bin")
+            val cnRes = MoranPackageImporter.importFromTempFile("custom_any_name.bin", cnTrieSrc, rimeDir, swipeDir)
+            assertEquals(MoranPackageImporter.ImportKind.CN_TRIE, cnRes.kind)
+            assertEquals("moran_trie.bin", cnRes.targetFileName)
+            assertTrue(java.io.File(swipeDir, "moran_trie.bin").isFile)
+
+            val enTrieSrc = resolveM3File("m3/assets/moran_en_trie.bin")
+            if (enTrieSrc.isFile) {
+                val enRes = MoranPackageImporter.importFromTempFile("any_en.bin", enTrieSrc, rimeDir, swipeDir)
+                assertEquals(MoranPackageImporter.ImportKind.EN_TRIE, enRes.kind)
+                assertEquals("en_trie.bin", enRes.targetFileName)
+                assertTrue(java.io.File(swipeDir, "en_trie.bin").isFile)
+            }
+
+            // 3) 非法魔数 .bin 必须拒绝
+            val badBin = java.io.File(tmpDir, "bad.bin")
+            badBin.writeBytes(ByteArray(128) { 0x11 })
+            var rejected = false
+            try {
+                MoranPackageImporter.importFromTempFile("bad.bin", badBin, rimeDir, swipeDir)
+            } catch (_: IllegalArgumentException) {
+                rejected = true
+            }
+            assertTrue("Invalid magic .bin must be rejected", rejected)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testPackageImporterMobileCustomYamlBackupAndApply() {
+        val tmpDir = java.nio.file.Files.createTempDirectory("moran_custom_test_").toFile()
+        try {
+            val rimeDir = java.io.File(tmpDir, "rime")
+            rimeDir.mkdirs()
+            val existing = java.io.File(rimeDir, "moran.custom.yaml")
+            existing.writeText("patch:\n  custom_user_opt: true\n", Charsets.UTF_8)
+            val buildDir = java.io.File(rimeDir, "build").apply { mkdirs() }
+            java.io.File(buildDir, "moran.schema.yaml").writeText("stale")
+
+            val backup = MoranPackageImporter.applyMobileMoranCustomYaml(rimeDir)
+            assertNotNull("Existing user moran.custom.yaml must be backed up first", backup)
+            assertTrue(backup!!.isFile)
+            assertTrue(backup.readText().contains("custom_user_opt: true"))
+            assertTrue(existing.readText().contains("enable_word_filter"))
+            assertFalse("Stale build cache must be cleared", buildDir.exists())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

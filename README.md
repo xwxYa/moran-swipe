@@ -38,9 +38,9 @@
 
 1. 从 [Releases](https://github.com/xwxYa/moran-swipe/releases/latest) 安装 `fcitx5-moran-swipe-arm64-release.apk`。
 2. 未装过 Rime 插件的，另装 [fcitx5-android 0.1.3](https://github.com/fcitx5-android/fcitx5-android/releases/tag/0.1.3) 的 `plugin.rime`（arm64-v8a）。
-3. 启用输入法、添加「中州韵」，将魔然配置放入 `/sdcard/Android/data/org.fcitx.fcitx5.android.moran/files/data/rime/` 部署即可。
+3. 打开「小企鹅 (魔然滑行)」首页，点 **「一键导入魔然方案 / 模型」** 选取魔然官方 `.zip`（或电脑打包的 Rime 目录 `.zip` / `.gram` 语法模型），应用会自动解压过滤小狼毫文件、启用「中州韵」并触发部署，可选一键写入手机端词辅推荐配置（无需 Root，绕开 `Android/data` 权限限制）。
 
-热替换目录：`/sdcard/Android/data/org.fcitx.fcitx5.android.moran/files/moran-swipe/`，放入即覆盖内置版本：
+热替换资产（同入口直接选 `.onnx` / `.bin` 即可热加载，或手动放入 `/sdcard/Android/data/org.fcitx.fcitx5.android.moran/files/moran-swipe/`）：
 
 - `model.onnx`：模型文件（默认内置 `2.08 MB` `v7` 去偏公版）。
 - `moran_trie.bin`：中文魔然前缀树。
