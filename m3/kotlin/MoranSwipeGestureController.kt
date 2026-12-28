@@ -695,7 +695,7 @@ class MoranSwipeGestureController(
             keyCenters = kcSnapshot,
             bucket = bucket,
             usePersonalAdaptation = useAdapt,
-            enableOpenSyllable = if (isEn) false else openSyllableEnabled,
+            enableOpenSyllable = openSyllableEnabled,
             englishMode = isEn
         ) { preview ->
             val shown = if (isEn && preview != null) {
@@ -736,7 +736,7 @@ class MoranSwipeGestureController(
             engine.decodeAsync(
                 xs, ys, ts, kcSnapshot,
                 topK = 5,
-                enableOpenSyllable = false,
+                enableOpenSyllable = openSyllableEnabled,
                 bucket = bucket,
                 usePersonalAdaptation = useAdapt,
                 englishMode = true
