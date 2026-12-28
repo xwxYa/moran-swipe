@@ -15,13 +15,16 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * 端侧个人活词典（参考 CHI '15 / Gboard 个人词典机制）：
- * 记录用户频繁上屏、经紫边胶囊手动纠正、或经开放双拼打出的新词编码，
- * 赋予温和限幅先验加分（上限 +0.85），并让用户确认过的开放双拼新词免受严苛 OOV 门控。
+ * 端侧个人活词典 + 双词上下文搭配累加器（参考 CHI '15 / Gboard personal .lm.acc）：
+ * 记录用户频繁上屏、经紫边胶囊手动纠正、或经开放双拼打出的新词编码及相邻词对，
+ * 赋予温和限幅先验加分（一元上限 +0.85，二元搭配上限 +0.80），并让确认过的开放双拼新词免受严苛 OOV 门控。
  */
 class MoranPersonalLexicon(
     private val maxEntries: Int = 1500,
-    private val maxBonus: Double = 0.85
+    private val maxBonus: Double = 0.85,
+    private val maxBigrams: Int = 2000,
+    private val maxBigramBonus: Double = 0.80,
+    private val contextWindowMs: Long = 25_000L
 ) {
     data class Entry(
         var score: Double,
@@ -29,18 +32,45 @@ class MoranPersonalLexicon(
         var lastSeq: Long
     )
 
+    private data class BigramEntry(
+        var score: Double,
+        var lastSeq: Long
+    )
+
     private val entries = LinkedHashMap<String, Entry>(256, 0.75f, true)
+    private val bigrams = LinkedHashMap<String, BigramEntry>(256, 0.75f, true)
     private var seqCounter: Long = 0L
     private var dirtyCount: Int = 0
+    private var lastCommittedCode: String? = null
+    private var lastCommittedMs: Long = 0L
 
     @Synchronized
     fun size(): Int = entries.size
 
     @Synchronized
-    fun scoreBonus(code: String): Double {
-        val e = entries[code] ?: return 0.0
-        if (e.score <= 0.0) return 0.0
-        return min(maxBonus, 0.28 * ln1p(e.score))
+    fun bigramSize(): Int = bigrams.size
+
+    @Synchronized
+    fun resetContext() {
+        lastCommittedCode = null
+        lastCommittedMs = 0L
+    }
+
+    @Synchronized
+    fun scoreBonus(code: String, nowMs: Long = System.currentTimeMillis()): Double {
+        var total = 0.0
+        val e = entries[code]
+        if (e != null && e.score > 0.0) {
+            total += min(maxBonus, 0.28 * ln1p(e.score))
+        }
+        val prev = lastCommittedCode
+        if (prev != null && prev != code && nowMs >= lastCommittedMs && (nowMs - lastCommittedMs) <= contextWindowMs) {
+            val be = bigrams["$prev\t$code"]
+            if (be != null && be.score > 0.0) {
+                total += min(maxBigramBonus, 0.42 * ln1p(be.score))
+            }
+        }
+        return total
     }
 
     @Synchronized
@@ -49,19 +79,19 @@ class MoranPersonalLexicon(
         return e.isOov && e.score >= 0.65
     }
 
-    /** 记录用户正常滑行确认上屏的合法魔然编码。 */
+    /** 记录用户正常滑行确认上屏的合法魔然编码及相邻上下文搭配。 */
     @Synchronized
-    fun observeAccepted(code: String, isOov: Boolean): Boolean {
-        return observeInternal(code, delta = if (isOov) 1.35 else 0.70, isOov = isOov)
+    fun observeAccepted(code: String, isOov: Boolean, nowMs: Long = System.currentTimeMillis()): Boolean {
+        return observeInternal(code, delta = if (isOov) 1.35 else 0.70, bigramDelta = 1.0, isOov = isOov, nowMs = nowMs)
     }
 
     /** 记录用户点击紫边备选胶囊手动纠正的魔然编码（赋予更高学习权重，减少下次再点胶囊）。 */
     @Synchronized
-    fun observeAltSelected(code: String, isOov: Boolean): Boolean {
-        return observeInternal(code, delta = if (isOov) 2.60 else 2.10, isOov = isOov)
+    fun observeAltSelected(code: String, isOov: Boolean, nowMs: Long = System.currentTimeMillis()): Boolean {
+        return observeInternal(code, delta = if (isOov) 2.60 else 2.10, bigramDelta = 2.2, isOov = isOov, nowMs = nowMs)
     }
 
-    private fun observeInternal(code: String, delta: Double, isOov: Boolean): Boolean {
+    private fun observeInternal(code: String, delta: Double, bigramDelta: Double, isOov: Boolean, nowMs: Long): Boolean {
         if (code.length !in 2..10) return false
         for (ch in code) {
             if (ch !in 'a'..'z') return false
@@ -76,6 +106,20 @@ class MoranPersonalLexicon(
             entries[code] = Entry(score = delta, isOov = isOov, lastSeq = seqCounter)
             pruneIfNeeded()
         }
+        val prev = lastCommittedCode
+        if (prev != null && prev != code && nowMs >= lastCommittedMs && (nowMs - lastCommittedMs) <= contextWindowMs) {
+            val key = "$prev\t$code"
+            val curBi = bigrams[key]
+            if (curBi != null) {
+                curBi.score = min(30.0, curBi.score * 0.985 + bigramDelta)
+                curBi.lastSeq = seqCounter
+            } else {
+                bigrams[key] = BigramEntry(score = bigramDelta, lastSeq = seqCounter)
+                pruneBigramsIfNeeded()
+            }
+        }
+        lastCommittedCode = code
+        lastCommittedMs = nowMs
         dirtyCount++
         return dirtyCount >= 5
     }
@@ -87,7 +131,6 @@ class MoranPersonalLexicon(
 
     private fun pruneIfNeeded() {
         if (entries.size <= maxEntries) return
-        // 按综合活跃度（分值衰减 + 最近访问序）淘汰最冷门词条
         val target = (maxEntries * 0.90).toInt().coerceAtLeast(1)
         val ranked = entries.entries.sortedBy { it.value.score + (it.value.lastSeq.toDouble() / max(1L, seqCounter)) * 2.0 }
         val toDrop = entries.size - target
@@ -96,21 +139,39 @@ class MoranPersonalLexicon(
         }
     }
 
+    private fun pruneBigramsIfNeeded() {
+        if (bigrams.size <= maxBigrams) return
+        val target = (maxBigrams * 0.90).toInt().coerceAtLeast(1)
+        val ranked = bigrams.entries.sortedBy { it.value.score + (it.value.lastSeq.toDouble() / max(1L, seqCounter)) * 2.0 }
+        val toDrop = bigrams.size - target
+        for (i in 0 until toDrop) {
+            bigrams.remove(ranked[i].key)
+        }
+    }
+
     @Synchronized
     fun resetAll() {
         entries.clear()
+        bigrams.clear()
         seqCounter = 0L
         dirtyCount = 0
+        lastCommittedCode = null
+        lastCommittedMs = 0L
     }
 
     @Synchronized
     fun serializeTsv(): String {
-        val sb = StringBuilder(entries.size * 24)
+        val sb = StringBuilder((entries.size + bigrams.size) * 28)
         for ((code, e) in entries) {
             sb.append(code).append('\t')
                 .append(String.format(java.util.Locale.US, "%.3f", e.score)).append('\t')
                 .append(if (e.isOov) '1' else '0').append('\t')
                 .append(e.lastSeq).append('\n')
+        }
+        for ((pairKey, be) in bigrams) {
+            sb.append("B\t").append(pairKey).append('\t')
+                .append(String.format(java.util.Locale.US, "%.3f", be.score)).append('\t')
+                .append(be.lastSeq).append('\n')
         }
         return sb.toString()
     }
@@ -118,11 +179,25 @@ class MoranPersonalLexicon(
     @Synchronized
     fun loadTsv(text: String) {
         entries.clear()
+        bigrams.clear()
+        lastCommittedCode = null
+        lastCommittedMs = 0L
         var maxSeq = 0L
         for (rawLine in text.lineSequence()) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
             val parts = line.split('\t')
+            if (parts[0] == "B" && parts.size >= 4) {
+                val p = parts[1]
+                val c = parts[2]
+                if (p.length !in 2..10 || c.length !in 2..10) continue
+                if (p.any { it !in 'a'..'z' } || c.any { it !in 'a'..'z' }) continue
+                val sc = parts[3].toDoubleOrNull()?.coerceIn(0.0, 30.0) ?: continue
+                val seq = parts.getOrNull(4)?.toLongOrNull() ?: (++maxSeq)
+                if (seq > maxSeq) maxSeq = seq
+                bigrams["$p\t$c"] = BigramEntry(sc, seq)
+                continue
+            }
             if (parts.size < 3) continue
             val code = parts[0]
             if (code.length !in 2..10 || code.any { it !in 'a'..'z' }) continue
@@ -135,6 +210,7 @@ class MoranPersonalLexicon(
         seqCounter = maxSeq
         dirtyCount = 0
         pruneIfNeeded()
+        pruneBigramsIfNeeded()
     }
 }
 

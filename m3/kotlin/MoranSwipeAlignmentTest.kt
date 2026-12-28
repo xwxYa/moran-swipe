@@ -1154,4 +1154,122 @@ class MoranSwipeAlignmentTest {
         lex.resetAll()
         assertEquals(0, lex.size())
     }
+
+    @Test
+    fun testZeroGcFlatBeamDecodeThroughput() {
+        val trieFile = resolveM3File("m3/assets/moran_trie_public.bin")
+        val trie = trieFile.inputStream().use { MoranBinaryTrie.load(it) }
+        val kc = standardQwertyNormalizedCenters()
+        val seqLen = 64
+        val vocabSize = 27
+        val lp = FloatArray(seqLen * vocabSize) { -12f }
+        for (t in 0 until seqLen) lp[t * vocabSize + 26] = -0.02f
+        val target = "womn"
+        val frames = intArrayOf(6, 20, 38, 54)
+        for (i in target.indices) {
+            val f = frames[i]
+            val c = target[i] - 'a'
+            lp[f * vocabSize + 26] = -6f
+            lp[f * vocabSize + c] = -0.15f
+            lp[f * vocabSize + ((c + 1) % 26)] = -2.2f
+            lp[f * vocabSize + ((c + 25) % 26)] = -2.4f
+        }
+        // 预热 JIT
+        repeat(40) {
+            val res = trie.decode(
+                logEmissions = lp,
+                seqLen = seqLen,
+                vocabSize = vocabSize,
+                startX = kc[('w' - 'a') * 2],
+                startY = kc[('w' - 'a') * 2 + 1],
+                endX = kc[('n' - 'a') * 2],
+                endY = kc[('n' - 'a') * 2 + 1],
+                keyCenters = kc,
+                beamWidth = 64,
+                topK = 5,
+                enableOpenSyllable = true
+            )
+            assertTrue(res.isNotEmpty())
+            assertEquals("womn", res[0].code)
+        }
+        val runs = 120
+        val t0 = System.nanoTime()
+        repeat(runs) {
+            trie.decode(
+                logEmissions = lp,
+                seqLen = seqLen,
+                vocabSize = vocabSize,
+                startX = kc[('w' - 'a') * 2],
+                startY = kc[('w' - 'a') * 2 + 1],
+                endX = kc[('n' - 'a') * 2],
+                endY = kc[('n' - 'a') * 2 + 1],
+                keyCenters = kc,
+                beamWidth = 64,
+                topK = 5,
+                enableOpenSyllable = true
+            )
+        }
+        val avgMs = (System.nanoTime() - t0) / 1_000_000.0 / runs
+        println("ZERO_GC_FLAT_BEAM_AVG_MS=${"%.3f".format(avgMs)}")
+        assertTrue("Flat zero-GC beam decode should stay fast (< 15ms on CI JVM), got $avgMs", avgMs < 15.0)
+    }
+
+    @Test
+    fun testSyllableBigramPriorForOpenSyllables() {
+        val trieFile = resolveM3File("m3/assets/moran_trie_public.bin")
+        val trie = trieFile.inputStream().use { MoranBinaryTrie.load(it) }
+        assertTrue("Chinese Moran trie must build non-empty syllable bigram table", trie.syllableBigramNonZeroPairs > 40_000)
+        // 真实口语/自由短语的音节转移分必须显著高于胡拼双拼
+        val scoreReal1 = trie.syllableBigramBonus("kjzixi") // 看仔细
+        val scoreReal2 = trie.syllableBigramBonus("xnwfqu") // 新闻区
+        val scoreJunk1 = trie.syllableBigramBonus("qzqp")
+        val scoreJunk2 = trie.syllableBigramBonus("vzzq")
+        assertTrue("Real phrase 'kjzixi' ($scoreReal1) must outrank nonsense 'qzqp' ($scoreJunk1)", scoreReal1 > scoreJunk1 + 0.25)
+        assertTrue("Real phrase 'xnwfqu' ($scoreReal2) must outrank nonsense 'vzzq' ($scoreJunk2)", scoreReal2 > scoreJunk2 + 0.25)
+
+        // 英文前缀树 numSyllables == 0，不构建音节表，零内存开销
+        val enTrieFile = resolveM3File("m3/assets/moran_en_trie.bin")
+        if (enTrieFile.isFile) {
+            val enTrie = enTrieFile.inputStream().use { MoranBinaryTrie.load(it) }
+            assertEquals(0, enTrie.syllableBigramNonZeroPairs)
+            assertEquals(0.0, enTrie.syllableBigramBonus("hello"), 1e-9)
+        }
+    }
+
+    @Test
+    fun testPersonalLexiconBigramContextAndTsvCompat() {
+        val lex = MoranPersonalLexicon()
+        // 1) 向后兼容旧版无 B 前缀 TSV
+        lex.loadTsv("womn\t2.500\t0\t10\nlznk\t1.800\t1\t11\n")
+        assertEquals(2, lex.size())
+        assertEquals(0, lex.bigramSize())
+        assertTrue(lex.isKnownOovWord("lznk"))
+
+        // 2) 连续提交同一上下文窗口（10s 内）形成个人双词搭配
+        val t0 = 1_000_000L
+        lex.observeAccepted("jntm", isOov = false, nowMs = t0)
+        lex.observeAccepted("tmqi", isOov = false, nowMs = t0 + 3_000L)
+        assertEquals(1, lex.bigramSize())
+
+        // 刚提交 jntm 后，tmqi 享受一元 + 二元上下文双重加分；超时 30s 或 resetContext 后二元加分自动撤回
+        lex.observeAccepted("jntm", isOov = false, nowMs = t0 + 40_000L)
+        val withCtx = lex.scoreBonus("tmqi", nowMs = t0 + 45_000L)
+        val afterTimeout = lex.scoreBonus("tmqi", nowMs = t0 + 70_000L)
+        assertTrue("Context bigram must boost score ($withCtx > $afterTimeout)", withCtx > afterTimeout + 0.20)
+
+        lex.resetContext()
+        val afterResetCtx = lex.scoreBonus("tmqi", nowMs = t0 + 45_000L)
+        assertEquals(afterTimeout, afterResetCtx, 1e-6)
+
+        // 3) TSV 持久化往返保留一元与二元，一键 resetAll 彻底清零
+        val tsv = lex.serializeTsv()
+        assertTrue(tsv.contains("B\tjntm\ttmqi\t"))
+        val lex2 = MoranPersonalLexicon()
+        lex2.loadTsv(tsv)
+        assertEquals(lex.size(), lex2.size())
+        assertEquals(1, lex2.bigramSize())
+        lex2.resetAll()
+        assertEquals(0, lex2.size())
+        assertEquals(0, lex2.bigramSize())
+    }
 }

@@ -128,7 +128,11 @@ class MoranBinaryTrie private constructor(
 
     private val sylNextMask = IntArray(26)
     private val sylLogW = FloatArray(676) { 3.0f }
+    private val sylIdMap = ShortArray(676) { -1 }
+    private val sylUniNorm: FloatArray
+    private val sylBigramQ: ByteArray
     val numSyllables: Int
+    val syllableBigramNonZeroPairs: Int
 
     init {
         var count = 0
@@ -138,11 +142,144 @@ class MoranBinaryTrie private constructor(
                 if ((ef2 and ENTRY_HAS_CODE) != 0 && (ef2 and FLAG_SYLLABLE) != 0) {
                     sylNextMask[ch1] = sylNextMask[ch1] or (1 shl ch2)
                     sylLogW[ch1 * 26 + ch2] = max(2.5f, topLogW[n2])
+                    sylIdMap[ch1 * 26 + ch2] = count.toShort()
                     count++
                 }
             }
         }
         numSyllables = count
+
+        // 零文件膨胀原地聚合自然码音节二元转移表（仅 ~166 KB ByteArray，用于开放双拼 OOV 自由短语重排）
+        if (count > 0) {
+            val uniSum = FloatArray(count)
+            val biSum = FloatArray(count * count)
+            val dfsNid = IntArray(9)
+            val dfsEdgeIdx = IntArray(9)
+            val dfsEdgeEnd = IntArray(9)
+            val pathChar = IntArray(8)
+            val sylIds = IntArray(4)
+
+            var depth = 0
+            dfsNid[0] = 0
+            dfsEdgeIdx[0] = edgeStart[0]
+            dfsEdgeEnd[0] = edgeStart[0] + (edgeCount[0].toInt() and 0xFF)
+
+            while (depth >= 0) {
+                val ei = dfsEdgeIdx[depth]
+                if (ei >= dfsEdgeEnd[depth]) {
+                    depth--
+                    continue
+                }
+                dfsEdgeIdx[depth] = ei + 1
+                val packed = edges[ei]
+                val ch = packed ushr 24
+                val child = packed and 0xFFFFFF
+                pathChar[depth] = ch
+                val nextDepth = depth + 1
+
+                if ((nextDepth == 4 || nextDepth == 6 || nextDepth == 8)) {
+                    val ef = entryFlags[child].toInt() and 0xFF
+                    if ((ef and ENTRY_HAS_CODE) != 0 && (ef and FLAG_SHORT4) == 0) {
+                        val nSyl = nextDepth ushr 1
+                        var allValid = true
+                        for (s in 0 until nSyl) {
+                            val sid = sylIdMap[pathChar[s * 2] * 26 + pathChar[s * 2 + 1]].toInt()
+                            if (sid < 0) {
+                                allValid = false
+                                break
+                            }
+                            sylIds[s] = sid
+                        }
+                        if (allValid) {
+                            val w = max(0.2f, topLogW[child])
+                            for (s in 0 until nSyl) {
+                                uniSum[sylIds[s]] += w
+                            }
+                            for (s in 0 until nSyl - 1) {
+                                biSum[sylIds[s] * count + sylIds[s + 1]] += w
+                            }
+                        }
+                    }
+                }
+                if (nextDepth < 8) {
+                    val cStart = edgeStart[child]
+                    val cCount = edgeCount[child].toInt() and 0xFF
+                    if (cCount > 0) {
+                        depth = nextDepth
+                        dfsNid[depth] = child
+                        dfsEdgeIdx[depth] = cStart
+                        dfsEdgeEnd[depth] = cStart + cCount
+                    }
+                }
+            }
+
+            val uNorm = FloatArray(count)
+            val uLog = FloatArray(count)
+            var maxULog = 1e-6f
+            for (i in 0 until count) {
+                val lg = ln1p(uniSum[i].toDouble()).toFloat()
+                uLog[i] = lg
+                if (lg > maxULog) maxULog = lg
+            }
+            for (i in 0 until count) {
+                uNorm[i] = uLog[i] / maxULog
+            }
+            val uSqrt = FloatArray(count) { i -> max(1.0f, kotlin.math.sqrt(uLog[i] + 1.0f)) }
+
+            var maxBiCond = 1e-6f
+            for (a in 0 until count) {
+                val baseOff = a * count
+                val denom = uSqrt[a]
+                for (b in 0 until count) {
+                    val v = biSum[baseOff + b]
+                    if (v > 0f) {
+                        val cond = ln1p(v.toDouble()).toFloat() / denom
+                        biSum[baseOff + b] = cond
+                        if (cond > maxBiCond) maxBiCond = cond
+                    }
+                }
+            }
+            val bq = ByteArray(count * count)
+            val invMax = 255.0f / maxBiCond
+            var nz = 0
+            for (i in biSum.indices) {
+                val v = biSum[i]
+                if (v > 0f) {
+                    val q = (v * invMax + 0.5f).toInt().coerceIn(1, 255)
+                    bq[i] = q.toByte()
+                    nz++
+                }
+            }
+            sylUniNorm = uNorm
+            sylBigramQ = bq
+            syllableBigramNonZeroPairs = nz
+        } else {
+            sylUniNorm = FloatArray(0)
+            sylBigramQ = ByteArray(0)
+            syllableBigramNonZeroPairs = 0
+        }
+    }
+
+    /** 开放双拼 OOV 自由短语的音节级一元+二元转移先验分（O(1) 查表，零分配）。 */
+    fun syllableBigramBonus(code: String, bigramWeight: Double = 0.65, unigramWeight: Double = 0.20): Double {
+        if (numSyllables <= 0 || code.length < 4 || (code.length and 1) != 0) return 0.0
+        val nSyl = code.length ushr 1
+        var uSum = 0.0
+        var bSum = 0.0
+        var prevSid = -1
+        for (s in 0 until nSyl) {
+            val c1 = code[s * 2] - 'a'
+            val c2 = code[s * 2 + 1] - 'a'
+            if (c1 !in 0..25 || c2 !in 0..25) return 0.0
+            val sid = sylIdMap[c1 * 26 + c2].toInt()
+            if (sid < 0) return 0.0
+            uSum += sylUniNorm[sid].toDouble()
+            if (prevSid >= 0) {
+                bSum += (sylBigramQ[prevSid * numSyllables + sid].toInt() and 0xFF) / 255.0
+            }
+            prevSid = sid
+        }
+        return unigramWeight * (uSum / nSyl) + bigramWeight * (bSum / (nSyl - 1))
     }
 
     fun isValidTwoCharSyllable(c1: Int, c2: Int): Boolean {
@@ -150,13 +287,37 @@ class MoranBinaryTrie private constructor(
         return ((sylNextMask[c1] ushr c2) and 1) != 0
     }
 
-    private class BeamState(
-        val nid: Int,
-        var pb: Double,
-        var pnb: Double,
-        val lastC: Int,
-        val code: String
-    )
+    /**
+     * 原地无装箱降序快速选择：将 [scores] 最大的前 [k] 个索引聚拢到 idx[0 until k]，零对象分配。
+     */
+    private fun quickSelectTopKDesc(idx: IntArray, scores: DoubleArray, leftInit: Int, rightInit: Int, k: Int) {
+        var lo = leftInit
+        var hi = rightInit
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            val pivot = scores[idx[mid]]
+            var i = lo
+            var j = hi
+            while (i <= j) {
+                while (scores[idx[i]] > pivot) i++
+                while (scores[idx[j]] < pivot) j--
+                if (i <= j) {
+                    val tmp = idx[i]
+                    idx[i] = idx[j]
+                    idx[j] = tmp
+                    i++
+                    j--
+                }
+            }
+            if (j >= k - 1) {
+                hi = j
+            } else if (i <= k - 1) {
+                lo = i
+            } else {
+                break
+            }
+        }
+    }
 
     private class OpenBeamState(
         var pb: Double,
@@ -371,7 +532,7 @@ class MoranBinaryTrie private constructor(
                 }
             }
         }
-        out.sortByDescending { it.second }
+        out.sortByDescending { it.second + syllableBigramBonus(it.first) }
         return if (out.size > 6) out.subList(0, 6) else out
     }
 
@@ -528,8 +689,39 @@ class MoranBinaryTrie private constructor(
         enableOpenEnglish: Boolean = false
     ): List<MoranSwipeCandidate> {
         val blankIdx = vocabSize - 1
-        var beams = HashMap<Int, BeamState>(beamWidth * 2)
-        beams[0] = BeamState(0, 0.0, NEG_INF, -1, "")
+        val maxCodeLen = 20
+        val effBeam = max(beamWidth, 1)
+        val maxNext = max(effBeam * (min(topKCharsPerStep, 26) + 2) + 32, 256)
+        var htCap = 256
+        while (htCap < maxNext * 2) htCap = htCap shl 1
+        val htMask = htCap - 1
+
+        // 零 GC 扁平原始数组双缓冲束搜索槽位（64 帧循环内 0 HashMap、0 装箱、0 字符串拼接）
+        val curNid = IntArray(effBeam)
+        val curPb = DoubleArray(effBeam)
+        val curPnb = DoubleArray(effBeam)
+        val curLastC = IntArray(effBeam)
+        val curLen = IntArray(effBeam)
+        val curChars = ByteArray(effBeam * maxCodeLen)
+        var curCount = 1
+        curNid[0] = 0
+        curPb[0] = 0.0
+        curPnb[0] = NEG_INF
+        curLastC[0] = -1
+        curLen[0] = 0
+
+        val nxtNid = IntArray(maxNext)
+        val nxtPb = DoubleArray(maxNext)
+        val nxtPnb = DoubleArray(maxNext)
+        val nxtLastC = IntArray(maxNext)
+        val nxtLen = IntArray(maxNext)
+        val nxtChars = ByteArray(maxNext * maxCodeLen)
+        val nxtHashPos = IntArray(maxNext)
+
+        val htKey = IntArray(htCap) { -1 }
+        val htVal = IntArray(htCap)
+        val pruneScores = DoubleArray(maxNext)
+        val pruneIdx = IntArray(maxNext)
 
         val order = IntArray(26)
         val activeCharIdx = IntArray(26)
@@ -539,12 +731,12 @@ class MoranBinaryTrie private constructor(
             val frameOff = t * vocabSize
             val lpBlank = logEmissions[frameOff + blankIdx].toDouble()
 
-            // 高置信度 CTC 空白帧原地快路径（P(blank) > 98.5%）：零对象分配跳过排序与 Trie 边查找
+            // 高置信度 CTC 空白帧原地快路径（P(blank) > 98.5%）：零分配跳过排序与 Trie 边查找
             if (lpBlank > -0.015) {
-                for (st in beams.values) {
-                    val pTotal = logAddExp(st.pb, st.pnb)
-                    st.pb = pTotal + lpBlank
-                    st.pnb = NEG_INF
+                for (i in 0 until curCount) {
+                    val pTotal = logAddExp(curPb[i], curPnb[i])
+                    curPb[i] = pTotal + lpBlank
+                    curPnb[i] = NEG_INF
                 }
                 continue
             }
@@ -574,40 +766,68 @@ class MoranBinaryTrie private constructor(
                 }
             }
 
-            val nextBeams = HashMap<Int, BeamState>(beams.size * 3 + 16)
+            var nxtCount = 0
 
-            fun addState(nid: Int, isBlank: Boolean, v: Double, lastC: Int, codeStr: String) {
-                val st = nextBeams[nid]
-                if (st == null) {
-                    nextBeams[nid] = if (isBlank) {
-                        BeamState(nid, v, NEG_INF, lastC, codeStr)
-                    } else {
-                        BeamState(nid, NEG_INF, v, lastC, codeStr)
+            fun addState(nid: Int, isBlank: Boolean, v: Double, lastC: Int, srcSlot: Int, appendCharIdx: Int) {
+                var pos = ((nid * -1640531527) xor (nid ushr 16)) and htMask
+                while (true) {
+                    val k = htKey[pos]
+                    if (k == nid) {
+                        val slot = htVal[pos]
+                        if (isBlank) {
+                            nxtPb[slot] = logAddExp(nxtPb[slot], v)
+                        } else {
+                            nxtPnb[slot] = logAddExp(nxtPnb[slot], v)
+                        }
+                        return
                     }
-                } else {
-                    if (isBlank) {
-                        st.pb = logAddExp(st.pb, v)
-                    } else {
-                        st.pnb = logAddExp(st.pnb, v)
+                    if (k == -1) {
+                        if (nxtCount >= maxNext) return
+                        val slot = nxtCount++
+                        htKey[pos] = nid
+                        htVal[pos] = slot
+                        nxtHashPos[slot] = pos
+                        nxtNid[slot] = nid
+                        if (isBlank) {
+                            nxtPb[slot] = v
+                            nxtPnb[slot] = NEG_INF
+                        } else {
+                            nxtPb[slot] = NEG_INF
+                            nxtPnb[slot] = v
+                        }
+                        nxtLastC[slot] = lastC
+                        val srcLen = curLen[srcSlot]
+                        val srcOff = srcSlot * maxCodeLen
+                        val dstOff = slot * maxCodeLen
+                        if (srcLen > 0) {
+                            System.arraycopy(curChars, srcOff, nxtChars, dstOff, srcLen)
+                        }
+                        if (appendCharIdx >= 0 && srcLen < maxCodeLen) {
+                            nxtChars[dstOff + srcLen] = ('a'.code + appendCharIdx).toByte()
+                            nxtLen[slot] = srcLen + 1
+                        } else {
+                            nxtLen[slot] = srcLen
+                        }
+                        return
                     }
+                    pos = (pos + 1) and htMask
                 }
             }
 
-            for (st in beams.values) {
-                val nid = st.nid
-                val pb = st.pb
-                val pnb = st.pnb
-                val lastC = st.lastC
-                val codeStr = st.code
+            for (i in 0 until curCount) {
+                val nid = curNid[i]
+                val pb = curPb[i]
+                val pnb = curPnb[i]
+                val lastC = curLastC[i]
                 val pTotal = logAddExp(pb, pnb)
 
                 // 1) blank
-                addState(nid, true, pTotal + lpBlank, lastC, codeStr)
+                addState(nid, true, pTotal + lpBlank, lastC, i, -1)
 
                 // 2) repeat last non-blank
                 if (lastC >= 0 && pnb > NEG_INF * 0.5) {
                     val lpSame = logEmissions[frameOff + lastC].toDouble()
-                    addState(nid, false, pnb + lpSame, lastC, codeStr)
+                    addState(nid, false, pnb + lpSame, lastC, i, -1)
                 }
 
                 // 3) advance Trie edge
@@ -619,50 +839,75 @@ class MoranBinaryTrie private constructor(
                     val lpC = activeCharLp[ai]
                     if (cIdx == lastC) {
                         if (pb > NEG_INF * 0.5) {
-                            addState(child, false, pb + lpC, cIdx, codeStr + LETTERS[cIdx])
+                            addState(child, false, pb + lpC, cIdx, i, cIdx)
                         }
                     } else {
-                        addState(child, false, pTotal + lpC, cIdx, codeStr + LETTERS[cIdx])
+                        addState(child, false, pTotal + lpC, cIdx, i, cIdx)
                     }
                 }
             }
 
-            if (nextBeams.size > beamWidth) {
-                val scored = ArrayList<Pair<Double, BeamState>>(nextBeams.size)
-                for (st in nextBeams.values) {
-                    val ctcP = logAddExp(st.pb, st.pnb)
-                    val pruneScore = ctcP + 0.25 * freqWeight * maxLogW[st.nid].toDouble()
-                    scored.add(pruneScore to st)
+            if (nxtCount <= effBeam) {
+                curCount = nxtCount
+                for (i in 0 until nxtCount) {
+                    curNid[i] = nxtNid[i]
+                    curPb[i] = nxtPb[i]
+                    curPnb[i] = nxtPnb[i]
+                    curLastC[i] = nxtLastC[i]
+                    val ln = nxtLen[i]
+                    curLen[i] = ln
+                    if (ln > 0) {
+                        System.arraycopy(nxtChars, i * maxCodeLen, curChars, i * maxCodeLen, ln)
+                    }
                 }
-                scored.sortByDescending { it.first }
-                val pruned = HashMap<Int, BeamState>(beamWidth * 2)
-                for (i in 0 until beamWidth) {
-                    val st = scored[i].second
-                    pruned[st.nid] = st
-                }
-                beams = pruned
             } else {
-                beams = nextBeams
+                for (i in 0 until nxtCount) {
+                    val ctcP = logAddExp(nxtPb[i], nxtPnb[i])
+                    pruneScores[i] = ctcP + 0.25 * freqWeight * maxLogW[nxtNid[i]].toDouble()
+                    pruneIdx[i] = i
+                }
+                // 原地无装箱局部降序快排，选出得分最高的 effBeam 个槽位
+                quickSelectTopKDesc(pruneIdx, pruneScores, 0, nxtCount - 1, effBeam)
+                curCount = effBeam
+                for (i in 0 until effBeam) {
+                    val src = pruneIdx[i]
+                    curNid[i] = nxtNid[src]
+                    curPb[i] = nxtPb[src]
+                    curPnb[i] = nxtPnb[src]
+                    curLastC[i] = nxtLastC[src]
+                    val ln = nxtLen[src]
+                    curLen[i] = ln
+                    if (ln > 0) {
+                        System.arraycopy(nxtChars, src * maxCodeLen, curChars, i * maxCodeLen, ln)
+                    }
+                }
+            }
+
+            // O(nxtCount) 极速清空开放寻址哈希表
+            for (i in 0 until nxtCount) {
+                htKey[nxtHashPos[i]] = -1
             }
         }
 
         val cands = ArrayList<MoranSwipeCandidate>(32)
-        for (st in beams.values) {
-            val nid = st.nid
+        for (i in 0 until curCount) {
+            val nid = curNid[i]
             val ef = entryFlags[nid].toInt() and 0xFF
-            if ((ef and ENTRY_HAS_CODE) == 0 || st.code.isEmpty()) continue
-            val ctcScore = logAddExp(st.pb, st.pnb)
+            val ln = curLen[i]
+            if ((ef and ENTRY_HAS_CODE) == 0 || ln <= 0) continue
+            val ctcScore = logAddExp(curPb[i], curPnb[i])
             if (ctcScore <= NEG_INF * 0.5) continue
+            val code = String(curChars, i * maxCodeLen, ln, Charsets.US_ASCII)
             val flags = ef and 0x7F
             val fBonus = if ((flags and FLAG_FIXED) != 0) fixedBonus else 0.0
             val auxPen = if ((flags and FLAG_CHAR_AUX) != 0 && (flags and FLAG_FIXED) == 0) charAuxPenalty else 0.0
             val s4Pen = if ((flags and FLAG_SHORT4) != 0) short4Penalty else 0.0
-            val pBonus = personalLexicon?.scoreBonus(st.code) ?: 0.0
+            val pBonus = personalLexicon?.scoreBonus(code) ?: 0.0
             val score = ctcScore + freqWeight * topLogW[nid].toDouble() + fBonus - auxPen - s4Pen + pBonus
             cands.add(
                 MoranSwipeCandidate(
-                    code = st.code,
-                    preview = decodePreview(nid, st.code),
+                    code = code,
+                    preview = decodePreview(nid, code),
                     score = score,
                     ctcScore = ctcScore,
                     flags = flags
@@ -760,7 +1005,8 @@ class MoranBinaryTrie private constructor(
                     val pBonus = personalLexicon?.scoreBonus(ocode) ?: 0.0
                     val effOffset = if (knownUserOov) 0.25 else openOovOffset
                     val effMargin = if (knownUserOov) 0.35 else openTop1CtcMargin
-                    val rawScore = octc + effOffset + pBonus + 0.15 * (avgSw - 5.0) - lenPen - epPen
+                    val sylBiBonus = syllableBigramBonus(ocode)
+                    val rawScore = octc + effOffset + pBonus + sylBiBonus + 0.15 * (avgSw - 5.0) - lenPen - epPen
                     val canBeatTop1 = octc >= treeBestCtc + effMargin
                     val finalScore = if (canBeatTop1) rawScore else min(rawScore, top1Score - 0.05)
                     val item = MoranSwipeCandidate(

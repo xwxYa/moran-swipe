@@ -149,7 +149,7 @@ class MoranOnnxEngine(private val appContext: Context) {
         }
     }
 
-    /** 独立清空端侧个人活词典（不改动已学习的拇指空间偏置）。 */
+    /** 独立清空端侧个人活词典与双词上下文搭配（不改动已学习的拇指空间偏置）。 */
     fun clearPersonalLexicon() {
         personalLexicon.resetAll()
         worker.execute {
@@ -157,6 +157,11 @@ class MoranOnnxEngine(private val appContext: Context) {
                 externalSwipeDir()?.let { File(it, LEXICON_FILENAME) }?.delete()
             }
         }
+    }
+
+    /** 切换输入框或离开中文语境时断开上一词上下文，防止跨会话串搭。 */
+    fun resetPersonalContext() {
+        personalLexicon.resetContext()
     }
 
     private fun loadSavedSwipeAdaptations() {
@@ -185,7 +190,7 @@ class MoranOnnxEngine(private val appContext: Context) {
             runCatching {
                 val dir = externalSwipeDir() ?: return@runCatching
                 val lexFile = File(dir, LEXICON_FILENAME)
-                if (lexFile.isFile && lexFile.length() in 1..200_000L) {
+                if (lexFile.isFile && lexFile.length() in 1..500_000L) {
                     personalLexicon.loadTsv(lexFile.readText(Charsets.UTF_8))
                 }
             }
@@ -331,7 +336,7 @@ class MoranOnnxEngine(private val appContext: Context) {
         if (!loading.compareAndSet(false, true)) return
         worker.execute {
             try {
-                loadInternal()
+                loadCoreInternal()
             } catch (t: Throwable) {
                 Timber.e(t, "MoranOnnxEngine warmup failed")
             } finally {
@@ -340,47 +345,50 @@ class MoranOnnxEngine(private val appContext: Context) {
         }
     }
 
-    private fun hasExternalAssetUpdated(): Boolean {
+    private fun hasExternalAssetUpdated(checkEnTrie: Boolean = false): Boolean {
         val dir = externalSwipeDir() ?: return false
         val extModel = File(dir, MODEL_FILENAME)
         val extTrie = File(dir, TRIE_FILENAME)
-        val extEnTrie = File(dir, EN_TRIE_FILENAME)
         val mMtime = if (extModel.isFile && extModel.length() > 100_000L) extModel.lastModified() else 0L
         val tMtime = if (extTrie.isFile && extTrie.length() > 1024L) extTrie.lastModified() else 0L
+        val coreChanged = (loadedModelMtime >= 0L && mMtime != loadedModelMtime) ||
+            (loadedTrieMtime >= 0L && tMtime != loadedTrieMtime)
+        if (coreChanged || !checkEnTrie) return coreChanged
+        val extEnTrie = File(dir, EN_TRIE_FILENAME)
         val eMtime = if (extEnTrie.isFile && extEnTrie.length() > 1024L) extEnTrie.lastModified() else 0L
-        return (loadedModelMtime >= 0L && mMtime != loadedModelMtime) ||
-            (loadedTrieMtime >= 0L && tMtime != loadedTrieMtime) ||
-            (loadedEnTrieMtime >= 0L && eMtime != loadedEnTrieMtime)
+        return loadedEnTrieMtime >= 0L && eMtime != loadedEnTrieMtime
     }
 
     @Synchronized
-    private fun ensureLoaded(): Boolean {
-        if (isReady && !hasExternalAssetUpdated()) return true
-        return try {
-            loadInternal()
-            isReady
-        } catch (t: Throwable) {
-            Timber.e(t, "MoranOnnxEngine load failed")
-            false
+    private fun ensureLoaded(needEnTrie: Boolean = false): Boolean {
+        if (!isReady || hasExternalAssetUpdated(checkEnTrie = false)) {
+            val ok = try {
+                loadCoreInternal()
+                isReady
+            } catch (t: Throwable) {
+                Timber.e(t, "MoranOnnxEngine load failed")
+                false
+            }
+            if (!ok) return false
         }
+        if (needEnTrie && (enTrie == null || hasExternalAssetUpdated(checkEnTrie = true))) {
+            loadEnTrieInternal()
+        }
+        return isReady
     }
 
     @Synchronized
-    private fun loadInternal() {
+    private fun loadCoreInternal() {
         val t0 = SystemClock.elapsedRealtimeNanos()
         val extDir = externalSwipeDir()
         val extModel = extDir?.let { File(it, MODEL_FILENAME) }
         val extTrie = extDir?.let { File(it, TRIE_FILENAME) }
-        val extEnTrie = extDir?.let { File(it, EN_TRIE_FILENAME) }
 
         val modelMtime = if (extModel != null && extModel.isFile && extModel.length() > 100_000L) {
             extModel.lastModified()
         } else 0L
         val trieMtime = if (extTrie != null && extTrie.isFile && extTrie.length() > 1024L) {
             extTrie.lastModified()
-        } else 0L
-        val enTrieMtime = if (extEnTrie != null && extEnTrie.isFile && extEnTrie.length() > 1024L) {
-            extEnTrie.lastModified()
         } else 0L
 
         if (session == null || modelMtime != loadedModelMtime) {
@@ -416,26 +424,38 @@ class MoranOnnxEngine(private val appContext: Context) {
             loadedTrieMtime = trieMtime
         }
 
-        if (enTrie == null || enTrieMtime != loadedEnTrieMtime) {
-            enTrie = runCatching {
-                if (enTrieMtime > 0L && extEnTrie != null) {
-                    Timber.i("MoranSwipe: loading external English Trie ${extEnTrie.absolutePath} (${extEnTrie.length()} B)")
-                    extEnTrie.inputStream().use { MoranBinaryTrie.load(it) }
-                } else {
-                    Timber.i("MoranSwipe: loading bundled raw resource moran_swipe_en_trie")
-                    appContext.resources.openRawResource(R.raw.moran_swipe_en_trie).use { MoranBinaryTrie.load(it) }
-                }
-            }.onFailure {
-                Timber.w(it, "MoranSwipe: English trie unavailable, falling back to silent ASCII mode")
-            }.getOrNull()
-            loadedEnTrieMtime = enTrieMtime
-        }
-
         val elapsedMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
         Timber.i(
-            "MoranSwipe engine ready in %.1f ms (nodes=%d, codes=%d, enCodes=%d)",
-            elapsedMs, trie?.numNodes ?: 0, trie?.numCodes ?: 0, enTrie?.numCodes ?: 0
+            "MoranSwipe core engine ready in %.1f ms (nodes=%d, codes=%d; enTrie lazy)",
+            elapsedMs, trie?.numNodes ?: 0, trie?.numCodes ?: 0
         )
+    }
+
+    /** 英文前缀树按需懒加载：纯中文用户常驻零内存占用，首次英文滑行 ~18ms 自动拉起并缓存。 */
+    @Synchronized
+    private fun loadEnTrieInternal() {
+        val extDir = externalSwipeDir()
+        val extEnTrie = extDir?.let { File(it, EN_TRIE_FILENAME) }
+        val enTrieMtime = if (extEnTrie != null && extEnTrie.isFile && extEnTrie.length() > 1024L) {
+            extEnTrie.lastModified()
+        } else 0L
+        if (enTrie != null && enTrieMtime == loadedEnTrieMtime) return
+
+        val t0 = SystemClock.elapsedRealtimeNanos()
+        enTrie = runCatching {
+            if (enTrieMtime > 0L && extEnTrie != null) {
+                Timber.i("MoranSwipe: lazy-loading external English Trie ${extEnTrie.absolutePath} (${extEnTrie.length()} B)")
+                extEnTrie.inputStream().use { MoranBinaryTrie.load(it) }
+            } else {
+                Timber.i("MoranSwipe: lazy-loading bundled raw resource moran_swipe_en_trie")
+                appContext.resources.openRawResource(R.raw.moran_swipe_en_trie).use { MoranBinaryTrie.load(it) }
+            }
+        }.onFailure {
+            Timber.w(it, "MoranSwipe: English trie unavailable, falling back to silent ASCII mode")
+        }.getOrNull()
+        loadedEnTrieMtime = enTrieMtime
+        val elapsedMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
+        Timber.i("MoranSwipe English trie ready in %.1f ms (enCodes=%d)", elapsedMs, enTrie?.numCodes ?: 0)
     }
 
     /**
@@ -483,7 +503,7 @@ class MoranOnnxEngine(private val appContext: Context) {
         usePersonalAdaptation: Boolean = true,
         englishMode: Boolean = false
     ): MoranDecodeResult {
-        if (xs.size < 2 || !ensureLoaded()) {
+        if (xs.size < 2 || !ensureLoaded(needEnTrie = englishMode)) {
             return MoranDecodeResult(emptyList(), 0.0, 0.0, 0.0)
         }
         val env = ortEnv ?: return MoranDecodeResult(emptyList(), 0.0, 0.0, 0.0)
@@ -510,6 +530,9 @@ class MoranOnnxEngine(private val appContext: Context) {
         }
         val tInf1 = SystemClock.elapsedRealtimeNanos()
 
+        if (englishMode || !usePersonalAdaptation) {
+            personalLexicon.resetContext()
+        }
         val extraBias = if (usePersonalAdaptation) swipeBiasTracker.get(bucket) else null
         val effWx: DoubleArray?
         val effWy: DoubleArray?

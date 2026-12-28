@@ -107,8 +107,16 @@ class MoranSwipeGestureController(
     // 由 Fcitx5 真实状态广播实时更新的输入上下文
     @Volatile
     var isPasswordSuspended: Boolean = false
+        set(value) {
+            if (value && !field) engine.resetPersonalContext()
+            field = value
+        }
     @Volatile
     var isAsciiMode: Boolean = false
+        set(value) {
+            if (value && !field) engine.resetPersonalContext()
+            field = value
+        }
     @Volatile
     var currentRawPreedit: String = ""
     @Volatile
