@@ -7,6 +7,7 @@ m3/assets/
 m3/golden_vectors.json
 
 *.onnx
+*.msw
 *.pt
 *.pth
 *.npz
@@ -17,6 +18,7 @@ m3/golden_vectors.json
 *.log
 *.tmp
 
+.wrangler/
 __pycache__/
 *.py[cod]
 .venv/
