@@ -94,6 +94,8 @@ class MoranSwipeGestureController(
 
     var enabled: Boolean = true
     var englishSwipeEnabled: Boolean = true
+    var mixedEnglishSwipeEnabled: Boolean = true
+    var grammarRerankEnabled: Boolean = true
     var openSyllableEnabled: Boolean = true
     var livePreviewEnabled: Boolean = true
     var personalAdaptEnabled: Boolean = true
@@ -126,6 +128,7 @@ class MoranSwipeGestureController(
     var oneHandedBucketProvider: (() -> TapBiasBucket)? = null
     var capsModeProvider: (() -> Int)? = null
     var longPressDelayProvider: (() -> Long)? = null
+    var textBeforeCursorProvider: (() -> CharSequence?)? = null
     var onEnglishSwipeDecoded: ((List<MoranSwipeCandidate>, Int) -> Unit)? = null
     var onLivePreviewChanged: ((text: String?, cancelArmed: Boolean) -> Unit)? = null
     var onLetterTapSample: ((MoranTapSample) -> Unit)? = null
@@ -696,6 +699,11 @@ class MoranSwipeGestureController(
         val kcSnapshot = normalizedKeyCenters.copyOf()
         val bucket = oneHandedBucketProvider?.invoke() ?: TapBiasBucket.Full
         val useAdapt = personalAdaptEnabled && !isPasswordSuspended
+        val cjkContext = if (!isEn && grammarRerankEnabled && !isPasswordSuspended) {
+            MoranOctagramScorer.extractTrailingCjkContext(textBeforeCursorProvider?.invoke(), 6)
+        } else {
+            ""
+        }
         engine.decodePreviewAsync(
             xs = xs,
             ys = ys,
@@ -704,7 +712,9 @@ class MoranSwipeGestureController(
             bucket = bucket,
             usePersonalAdaptation = useAdapt,
             enableOpenSyllable = openSyllableEnabled,
-            englishMode = isEn
+            englishMode = isEn,
+            enableMixedEnglish = !isEn && mixedEnglishSwipeEnabled && !isPasswordSuspended,
+            cjkContext = cjkContext
         ) { preview ->
             val shown = if (isEn && preview != null) {
                 MoranEnglishSwipeHelper.applyCaps(preview, capsSnap)
@@ -782,13 +792,20 @@ class MoranSwipeGestureController(
             null
         }
 
+        val cjkContext = if (grammarRerankEnabled && !isPasswordSuspended && !isAsciiMode) {
+            MoranOctagramScorer.extractTrailingCjkContext(textBeforeCursorProvider?.invoke(), 6)
+        } else {
+            ""
+        }
         engine.decodeAsync(
             xs, ys, ts, kcSnapshot,
             topK = 5,
             enableOpenSyllable = openSyllableEnabled,
             bucket = bucket,
             usePersonalAdaptation = useAdapt,
-            englishMode = false
+            englishMode = false,
+            enableMixedEnglish = mixedEnglishSwipeEnabled && !isPasswordSuspended && !isAsciiMode,
+            cjkContext = cjkContext
         ) { res ->
             if (res.candidates.isNotEmpty()) {
                 mainHandler.post {

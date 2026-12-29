@@ -36,8 +36,12 @@ class MoranOnnxEngine(private val appContext: Context) {
         private const val TRIE_FILENAME = "moran_trie.bin"
         private const val EN_TRIE_FILENAME = "en_trie.bin"
         private const val LEXICON_FILENAME = "personal_lexicon.tsv"
+        private const val EN_LEXICON_FILENAME = "personal_en_lexicon.tsv"
         private const val BIAS_PREFS_NAME = "moran_tap_online_bias"
         private const val SWIPE_BIAS_PREFS_NAME = "moran_swipe_online_bias"
+        private const val GRAM_SCAN_INTERVAL_MS = 30_000L
+        private const val EN_DOUBLE_LETTER_PENALTY = 0.50
+        private const val EN_SAME_FRAME_DOUBLE_PENALTY = 1.05
 
         @Volatile
         private var instance: MoranOnnxEngine? = null
@@ -57,6 +61,15 @@ class MoranOnnxEngine(private val appContext: Context) {
     val tapBiasTracker = MoranOnlineBiasTracker()
     val swipeBiasTracker = MoranSwipeBiasTracker()
     val personalLexicon = MoranPersonalLexicon()
+    val englishLexicon = MoranPersonalLexicon(
+        maxEntries = 1000,
+        maxBonus = 0.65,
+        maxBigrams = 1500,
+        maxBigramBonus = 0.75,
+        contextWindowMs = 25_000L,
+        minCodeLen = 1,
+        maxCodeLen = 16
+    )
 
     private class PreviewRequest(
         val xs: DoubleArray,
@@ -67,6 +80,8 @@ class MoranOnnxEngine(private val appContext: Context) {
         val usePersonalAdaptation: Boolean,
         val enableOpenSyllable: Boolean,
         val englishMode: Boolean,
+        val enableMixedEnglish: Boolean,
+        val cjkContext: String,
         val onPreview: (String?) -> Unit
     )
 
@@ -86,6 +101,9 @@ class MoranOnnxEngine(private val appContext: Context) {
     private var enTrie: MoranBinaryTrie? = null
 
     @Volatile
+    private var octagramScorer: MoranOctagramScorer? = null
+
+    @Volatile
     var tapCorrector: MoranTapCorrector? = null
         private set
 
@@ -97,6 +115,15 @@ class MoranOnnxEngine(private val appContext: Context) {
 
     @Volatile
     private var loadedEnTrieMtime: Long = -1L
+
+    @Volatile
+    private var loadedGramPath: String? = null
+
+    @Volatile
+    private var loadedGramMtime: Long = -1L
+
+    @Volatile
+    private var lastGramScanMs: Long = 0L
 
     init {
         loadSavedTapBiases()
@@ -152,16 +179,49 @@ class MoranOnnxEngine(private val appContext: Context) {
     /** 独立清空端侧个人活词典与双词上下文搭配（不改动已学习的拇指空间偏置）。 */
     fun clearPersonalLexicon() {
         personalLexicon.resetAll()
+        englishLexicon.resetAll()
         worker.execute {
             runCatching {
-                externalSwipeDir()?.let { File(it, LEXICON_FILENAME) }?.delete()
+                externalSwipeDir()?.let { dir ->
+                    File(dir, LEXICON_FILENAME).delete()
+                    File(dir, EN_LEXICON_FILENAME).delete()
+                }
             }
         }
     }
 
-    /** 切换输入框或离开中文语境时断开上一词上下文，防止跨会话串搭。 */
+    /** 切换输入框或离开语境时断开上一词上下文，防止跨会话串搭。 */
     fun resetPersonalContext() {
         personalLexicon.resetContext()
+        englishLexicon.resetContext()
+    }
+
+    /** 记录已确认的英文滑行词，纳入端侧 25 秒英文双词上下文搭配（如 make a call vs 500 cal）。 */
+    fun observeConfirmedEnglishWord(rawWord: String, isAltSelected: Boolean) {
+        val norm = buildString(rawWord.length) {
+            for (ch in rawWord) {
+                val lower = ch.lowercaseChar()
+                if (lower in 'a'..'z') append(lower)
+            }
+        }
+        if (norm.isEmpty()) return
+        val shouldSave = if (isAltSelected) {
+            englishLexicon.observeAltSelected(norm, isOov = false)
+        } else {
+            englishLexicon.observeAccepted(norm, isOov = false)
+        }
+        if (shouldSave) {
+            worker.execute {
+                runCatching {
+                    val dir = externalSwipeDir()
+                    if (dir != null) {
+                        if (!dir.exists()) dir.mkdirs()
+                        File(dir, EN_LEXICON_FILENAME).writeText(englishLexicon.serializeTsv(), Charsets.UTF_8)
+                        englishLexicon.markFlushed()
+                    }
+                }
+            }
+        }
     }
 
     private fun loadSavedSwipeAdaptations() {
@@ -192,6 +252,10 @@ class MoranOnnxEngine(private val appContext: Context) {
                 val lexFile = File(dir, LEXICON_FILENAME)
                 if (lexFile.isFile && lexFile.length() in 1..500_000L) {
                     personalLexicon.loadTsv(lexFile.readText(Charsets.UTF_8))
+                }
+                val enLexFile = File(dir, EN_LEXICON_FILENAME)
+                if (enLexFile.isFile && enLexFile.length() in 1..500_000L) {
+                    englishLexicon.loadTsv(enLexFile.readText(Charsets.UTF_8))
                 }
             }
         }
@@ -276,13 +340,16 @@ class MoranOnnxEngine(private val appContext: Context) {
         usePersonalAdaptation: Boolean = true,
         enableOpenSyllable: Boolean = true,
         englishMode: Boolean = false,
+        enableMixedEnglish: Boolean = false,
+        cjkContext: String = "",
         onPreview: (String?) -> Unit
     ) {
         if (!isReady || xs.size < 4) return
         pendingPreview.set(
             PreviewRequest(
                 xs, ys, tsMs, keyCenters, bucket,
-                usePersonalAdaptation, enableOpenSyllable, englishMode, onPreview
+                usePersonalAdaptation, enableOpenSyllable, englishMode,
+                enableMixedEnglish, cjkContext, onPreview
             )
         )
         if (!previewRunning.compareAndSet(false, true)) return
@@ -290,18 +357,20 @@ class MoranOnnxEngine(private val appContext: Context) {
             try {
                 while (true) {
                     val req = pendingPreview.getAndSet(null) ?: break
-                    // 与松手正式解码保持完全同源的 beamWidth=64 与开放双拼开关，杜绝预览与松手首选不一致
+                    // 与松手正式解码保持完全同源的 beamWidth=64、混滑与语法重排，杜绝预览与松手首选不一致
                     val res = decodeBlocking(
                         xs = req.xs,
                         ys = req.ys,
                         tsMs = req.tsMs,
                         keyCenters = req.keyCenters,
-                        topK = 1,
+                        topK = 3,
                         enableOpenSyllable = req.enableOpenSyllable,
                         beamWidth = 64,
                         bucket = req.bucket,
                         usePersonalAdaptation = req.usePersonalAdaptation,
-                        englishMode = req.englishMode
+                        englishMode = req.englishMode,
+                        enableMixedEnglish = req.enableMixedEnglish,
+                        cjkContext = req.cjkContext
                     )
                     val preview = res.candidates.firstOrNull()?.preview
                     req.onPreview(preview)
@@ -314,7 +383,7 @@ class MoranOnnxEngine(private val appContext: Context) {
                         decodePreviewAsync(
                             retry.xs, retry.ys, retry.tsMs, retry.keyCenters,
                             retry.bucket, retry.usePersonalAdaptation, retry.enableOpenSyllable,
-                            retry.englishMode, retry.onPreview
+                            retry.englishMode, retry.enableMixedEnglish, retry.cjkContext, retry.onPreview
                         )
                     }
                 }
@@ -328,6 +397,60 @@ class MoranOnnxEngine(private val appContext: Context) {
 
     private fun externalSwipeDir(): File? {
         return appContext.getExternalFilesDir(null)?.let { File(it, ASSET_DIR) }
+    }
+
+    private fun externalRimeDir(): File? {
+        return appContext.getExternalFilesDir(null)?.let { File(it, "data/rime") }
+    }
+
+    /** 导入新 .gram 语法模型后主动触发后台只读 mmap 重载。 */
+    fun reloadOctagramAsync() {
+        lastGramScanMs = 0L
+        worker.execute {
+            ensureOctagramLoaded(forceScan = true)
+        }
+    }
+
+    @Synchronized
+    private fun ensureOctagramLoaded(forceScan: Boolean = false): MoranOctagramScorer? {
+        val now = SystemClock.elapsedRealtime()
+        if (!forceScan && lastGramScanMs > 0L && (now - lastGramScanMs) < GRAM_SCAN_INTERVAL_MS) {
+            return octagramScorer
+        }
+        lastGramScanMs = now
+        val rimeDir = externalRimeDir() ?: return null
+        val gramFile = MoranOctagramScorer.discoverGramFile(rimeDir)
+        if (gramFile == null) {
+            if (octagramScorer != null) {
+                octagramScorer?.close()
+                octagramScorer = null
+                loadedGramPath = null
+                loadedGramMtime = -1L
+            }
+            return null
+        }
+        val path = gramFile.absolutePath
+        val mtime = gramFile.lastModified()
+        if (octagramScorer != null && path == loadedGramPath && mtime == loadedGramMtime) {
+            return octagramScorer
+        }
+        val t0 = SystemClock.elapsedRealtimeNanos()
+        val opened = MoranOctagramScorer.open(gramFile)
+        val old = octagramScorer
+        octagramScorer = opened
+        loadedGramPath = if (opened != null) path else null
+        loadedGramMtime = if (opened != null) mtime else -1L
+        old?.close()
+        if (opened != null) {
+            val ms = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
+            Timber.i(
+                "MoranSwipe mmap loaded %s (%.1f MB, units=%d, charLevel=%s) in %.2f ms",
+                gramFile.name, gramFile.length() / 1048576.0, opened.arraySize, opened.isCharLevelGram, ms
+            )
+        } else {
+            Timber.w("MoranSwipe skipped invalid .gram file: %s", gramFile.name)
+        }
+        return opened
     }
 
     /** 在后台线程预热加载模型与前缀树，不阻塞键盘首帧渲染。 */
@@ -471,6 +594,8 @@ class MoranOnnxEngine(private val appContext: Context) {
         bucket: TapBiasBucket = TapBiasBucket.Full,
         usePersonalAdaptation: Boolean = true,
         englishMode: Boolean = false,
+        enableMixedEnglish: Boolean = false,
+        cjkContext: String = "",
         onResult: (MoranDecodeResult) -> Unit
     ) {
         pendingPreview.set(null)
@@ -485,7 +610,9 @@ class MoranOnnxEngine(private val appContext: Context) {
                 beamWidth = 64,
                 bucket = bucket,
                 usePersonalAdaptation = usePersonalAdaptation,
-                englishMode = englishMode
+                englishMode = englishMode,
+                enableMixedEnglish = enableMixedEnglish,
+                cjkContext = cjkContext
             )
             onResult(res)
         }
@@ -501,9 +628,12 @@ class MoranOnnxEngine(private val appContext: Context) {
         beamWidth: Int = 64,
         bucket: TapBiasBucket = TapBiasBucket.Full,
         usePersonalAdaptation: Boolean = true,
-        englishMode: Boolean = false
+        englishMode: Boolean = false,
+        enableMixedEnglish: Boolean = false,
+        cjkContext: String = ""
     ): MoranDecodeResult {
-        if (xs.size < 2 || !ensureLoaded(needEnTrie = englishMode)) {
+        val needEn = englishMode || enableMixedEnglish
+        if (xs.size < 2 || !ensureLoaded(needEnTrie = needEn)) {
             return MoranDecodeResult(emptyList(), 0.0, 0.0, 0.0)
         }
         val env = ortEnv ?: return MoranDecodeResult(emptyList(), 0.0, 0.0, 0.0)
@@ -530,23 +660,23 @@ class MoranOnnxEngine(private val appContext: Context) {
         }
         val tInf1 = SystemClock.elapsedRealtimeNanos()
 
-        if (englishMode || !usePersonalAdaptation) {
+        if (!usePersonalAdaptation) {
             personalLexicon.resetContext()
+            englishLexicon.resetContext()
+        } else if (englishMode) {
+            personalLexicon.resetContext()
+        } else {
+            englishLexicon.resetContext()
         }
         val extraBias = if (usePersonalAdaptation) swipeBiasTracker.get(bucket) else null
-        val effWx: DoubleArray?
-        val effWy: DoubleArray?
-        if (englishMode) {
-            // 零偏置英文树运行时自动借用主魔然树基准拇指场 + 端侧三桶残差，跨语种贴合个人手感
-            val bwx = extraBias?.toWxArray()
-            val bwy = extraBias?.toWyArray()
-            effWx = DoubleArray(3) { i -> mainTrie.thumbWx[i] + (bwx?.get(i) ?: 0.0) }
-            effWy = DoubleArray(3) { i -> mainTrie.thumbWy[i] + (bwy?.get(i) ?: 0.0) }
-        } else {
-            effWx = extraBias?.toWxArray()
-            effWy = extraBias?.toWyArray()
-        }
-        val cands = activeTrie.decode(
+        val bwx = extraBias?.toWxArray()
+        val bwy = extraBias?.toWyArray()
+        val enEffWx = DoubleArray(3) { i -> mainTrie.thumbWx[i] + (bwx?.get(i) ?: 0.0) }
+        val enEffWy = DoubleArray(3) { i -> mainTrie.thumbWy[i] + (bwy?.get(i) ?: 0.0) }
+        val effWx = if (englishMode) enEffWx else bwx
+        val effWy = if (englishMode) enEffWy else bwy
+
+        var cands = activeTrie.decode(
             logEmissions = emissions,
             seqLen = MoranSwipeFeatures.SEQ_LEN,
             vocabSize = 27,
@@ -559,11 +689,55 @@ class MoranOnnxEngine(private val appContext: Context) {
             topK = topK,
             straightness = straightness,
             enableOpenSyllable = if (englishMode) false else enableOpenSyllable,
-            personalLexicon = if (!englishMode && usePersonalAdaptation) personalLexicon else null,
+            personalLexicon = if (!usePersonalAdaptation) null else if (englishMode) englishLexicon else personalLexicon,
             extraThumbWx = effWx,
             extraThumbWy = effWy,
-            enableOpenEnglish = englishMode && enableOpenSyllable
+            enableOpenEnglish = englishMode && enableOpenSyllable,
+            doubleLetterPenalty = if (englishMode) EN_DOUBLE_LETTER_PENALTY else Double.NaN,
+            sameFrameDoublePenalty = if (englishMode) EN_SAME_FRAME_DOUBLE_PENALTY else Double.NaN
         )
+
+        // M6-B: 按需门控 .gram 跨编码语境裁判（仅中文态且存在光标前连续汉字上文，零堆内存 mmap）
+        if (!englishMode && cjkContext.isNotEmpty() && cands.size >= 2) {
+            val gram = ensureOctagramLoaded(forceScan = false)
+            if (gram != null) {
+                cands = gram.rerankCandidates(cands, cjkContext)
+            }
+        }
+
+        // M6-A: 魔然中文态零占屏中英混滑旁路（复用同一份 64 帧声学矩阵，严格零误杀门控）
+        if (!englishMode && enableMixedEnglish) {
+            val en = enTrie
+            if (en != null) {
+                val enCands = en.decode(
+                    logEmissions = emissions,
+                    seqLen = MoranSwipeFeatures.SEQ_LEN,
+                    vocabSize = 27,
+                    startX = xs.first(),
+                    startY = ys.first(),
+                    endX = xs.last(),
+                    endY = ys.last(),
+                    keyCenters = keyCenters,
+                    beamWidth = 32,
+                    topK = 3,
+                    straightness = straightness,
+                    enableOpenSyllable = false,
+                    personalLexicon = if (usePersonalAdaptation) englishLexicon else null,
+                    extraThumbWx = enEffWx,
+                    extraThumbWy = enEffWy,
+                    enableOpenEnglish = false,
+                    doubleLetterPenalty = EN_DOUBLE_LETTER_PENALTY,
+                    sameFrameDoublePenalty = EN_SAME_FRAME_DOUBLE_PENALTY
+                )
+                cands = MoranMixedEnglishHelper.mergeIfTriggered(
+                    cnCandidates = cands,
+                    enCandidates = enCands,
+                    cnTrie = mainTrie,
+                    enTrie = en,
+                    topK = topK
+                )
+            }
+        }
         val tEnd = SystemClock.elapsedRealtimeNanos()
 
         val inferMs = (tInf1 - tInf0) / 1_000_000.0

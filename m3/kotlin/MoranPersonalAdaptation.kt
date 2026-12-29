@@ -24,7 +24,9 @@ class MoranPersonalLexicon(
     private val maxBonus: Double = 0.85,
     private val maxBigrams: Int = 2000,
     private val maxBigramBonus: Double = 0.80,
-    private val contextWindowMs: Long = 25_000L
+    private val contextWindowMs: Long = 25_000L,
+    private val minCodeLen: Int = 2,
+    private val maxCodeLen: Int = 10
 ) {
     data class Entry(
         var score: Double,
@@ -92,7 +94,7 @@ class MoranPersonalLexicon(
     }
 
     private fun observeInternal(code: String, delta: Double, bigramDelta: Double, isOov: Boolean, nowMs: Long): Boolean {
-        if (code.length !in 2..10) return false
+        if (code.length !in minCodeLen..maxCodeLen) return false
         for (ch in code) {
             if (ch !in 'a'..'z') return false
         }
@@ -190,7 +192,7 @@ class MoranPersonalLexicon(
             if (parts[0] == "B" && parts.size >= 4) {
                 val p = parts[1]
                 val c = parts[2]
-                if (p.length !in 2..10 || c.length !in 2..10) continue
+                if (p.length !in minCodeLen..maxCodeLen || c.length !in minCodeLen..maxCodeLen) continue
                 if (p.any { it !in 'a'..'z' } || c.any { it !in 'a'..'z' }) continue
                 val sc = parts[3].toDoubleOrNull()?.coerceIn(0.0, 30.0) ?: continue
                 val seq = parts.getOrNull(4)?.toLongOrNull() ?: (++maxSeq)
@@ -200,7 +202,7 @@ class MoranPersonalLexicon(
             }
             if (parts.size < 3) continue
             val code = parts[0]
-            if (code.length !in 2..10 || code.any { it !in 'a'..'z' }) continue
+            if (code.length !in minCodeLen..maxCodeLen || code.any { it !in 'a'..'z' }) continue
             val sc = parts[1].toDoubleOrNull()?.coerceIn(0.0, 40.0) ?: continue
             val oov = parts[2] == "1"
             val seq = parts.getOrNull(3)?.toLongOrNull() ?: (++maxSeq)
@@ -342,7 +344,7 @@ object MoranEnglishSwipeHelper {
     const val CAPS_LOCK = 2
 
     private const val NO_SPACE_AFTER = "([{\"'“‘/\\_-@:#+=<>"
-    private const val SPACE_AFTER_PUNCT = ",.!?;:)]}”’"
+    private const val SPACE_AFTER_ASCII_PUNCT = ",.!?;:)]}"
 
     fun applyCaps(word: String, capsMode: Int): String {
         if (word.isEmpty()) return word
@@ -364,7 +366,9 @@ object MoranEnglishSwipeHelper {
         if (word.isEmpty() || !autoSpace || textBeforeCursor.isNullOrEmpty()) return word
         val prev = textBeforeCursor[textBeforeCursor.length - 1]
         if (prev.isWhitespace() || prev in NO_SPACE_AFTER) return word
-        return if (prev.isLetterOrDigit() || prev in SPACE_AFTER_PUNCT || prev.code >= 0x4E00) {
+        // 仅在纯 ASCII 英文/数字或半角英文标点后自动补空格；汉字与中文全角标点后不插半截空格（明天call吗？）
+        val isAsciiWord = prev in 'a'..'z' || prev in 'A'..'Z' || prev in '0'..'9'
+        return if (isAsciiWord || prev in SPACE_AFTER_ASCII_PUNCT) {
             " $word"
         } else {
             word
@@ -379,5 +383,82 @@ object MoranEnglishSwipeHelper {
         return variation == 0x00000010 || // TYPE_TEXT_VARIATION_URI
             variation == 0x00000020 ||    // TYPE_TEXT_VARIATION_EMAIL_ADDRESS
             variation == 0x000000D0       // TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+    }
+}
+
+/**
+ * 魔然中文态零占屏中英混滑门控器（纯 JVM，支持 JUnit 单测）：
+ * 复用主推理 64 帧声学发射矩阵，仅放行 >= 4 字母、不在中文前缀树内、
+ * 且声学分大幅碾压中文库内真词的高频英文词；同时保留原中文 Top-1/2 作为紫边备选胶囊。
+ */
+object MoranMixedEnglishHelper {
+    const val MIN_CODE_LEN = 4
+    const val MIN_EN_CTC = -9.5
+
+    fun isInTrieRealChinese(cand: MoranSwipeCandidate): Boolean {
+        return !(cand.code.length >= 4 && (cand.flags and MoranBinaryTrie.FLAG_SYLLABLE) != 0)
+    }
+
+    fun shouldTrigger(
+        enCode: String,
+        enCtc: Double,
+        enTopLogW: Double,
+        cnBestInTrieCtc: Double,
+        existsInCnTrie: Boolean,
+        isValidFourCharZrmPair: Boolean
+    ): Boolean {
+        if (enCode.length < MIN_CODE_LEN || existsInCnTrie || enTopLogW.isNaN() || enCtc <= MIN_EN_CTC) {
+            return false
+        }
+        val diff = enCtc - cnBestInTrieCtc
+        if (enCode.length >= 5) {
+            return enTopLogW >= 1.05 && diff >= 2.0
+        }
+        return if (isValidFourCharZrmPair) {
+            (enTopLogW >= 2.2 && diff >= 4.0) || (enTopLogW >= 1.2 && diff >= 5.2)
+        } else {
+            (enTopLogW >= 1.8 && diff >= 2.2) || (enTopLogW >= 1.2 && diff >= 4.5)
+        }
+    }
+
+    fun mergeIfTriggered(
+        cnCandidates: List<MoranSwipeCandidate>,
+        enCandidates: List<MoranSwipeCandidate>,
+        cnTrie: MoranBinaryTrie,
+        enTrie: MoranBinaryTrie,
+        topK: Int
+    ): List<MoranSwipeCandidate> {
+        val enTop = enCandidates.firstOrNull() ?: return cnCandidates
+        val code = enTop.code
+        if (code.length < MIN_CODE_LEN) return cnCandidates
+        var cnBestCtc = -99.0
+        var seenReal = 0
+        for (c in cnCandidates) {
+            if (isInTrieRealChinese(c)) {
+                if (c.ctcScore > cnBestCtc) cnBestCtc = c.ctcScore
+                seenReal++
+                if (seenReal >= 3) break
+            }
+        }
+        val existsInCn = cnTrie.lookupPreview(code) != null
+        val validZrmPair = code.length == 4 &&
+            cnTrie.isValidTwoCharSyllable(code[0] - 'a', code[1] - 'a') &&
+            cnTrie.isValidTwoCharSyllable(code[2] - 'a', code[3] - 'a')
+        val enLogW = enTrie.lookupTopLogW(code)
+        if (!shouldTrigger(code, enTop.ctcScore, enLogW, cnBestCtc, existsInCn, validZrmPair)) {
+            return cnCandidates
+        }
+        val topScore = cnCandidates.firstOrNull()?.score ?: enTop.score
+        val mixedItem = enTop.copy(
+            score = max(enTop.score, topScore + 0.05),
+            flags = MoranBinaryTrie.FLAG_MIXED_EN
+        )
+        val out = ArrayList<MoranSwipeCandidate>(min(topK, cnCandidates.size + 1))
+        out.add(mixedItem)
+        for (c in cnCandidates) {
+            if (out.size >= topK) break
+            if (c.code != code) out.add(c)
+        }
+        return out
     }
 }

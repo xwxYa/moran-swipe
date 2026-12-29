@@ -9,6 +9,7 @@ import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -990,12 +991,16 @@ class MoranSwipeAlignmentTest {
         assertEquals("HELLO", MoranEnglishSwipeHelper.applyCaps("hello", MoranEnglishSwipeHelper.CAPS_LOCK))
         assertEquals("GitHub", MoranEnglishSwipeHelper.applyCaps("GitHub", MoranEnglishSwipeHelper.CAPS_ONCE))
 
-        // 2) 智能前导空格（空框/空格/括号/网址斜杠不补；字母/标点/中文后补 1 空格；URL/Email 框关闭）
+        // 2) 智能前导空格：纯英文/数字/半角标点后补 1 空格；汉字与中文全角标点后绝不强插单边空格（明天call吗？）
         assertEquals("hello", MoranEnglishSwipeHelper.formatCommitText("hello", "", true))
         assertEquals(" world", MoranEnglishSwipeHelper.formatCommitText("world", "hello", true))
         assertEquals("world", MoranEnglishSwipeHelper.formatCommitText("world", "hello ", true))
         assertEquals(" world", MoranEnglishSwipeHelper.formatCommitText("world", "hello,", true))
         assertEquals(" world", MoranEnglishSwipeHelper.formatCommitText("world", "Hello.", true))
+        assertEquals("call", MoranEnglishSwipeHelper.formatCommitText("call", "明天", true))
+        assertEquals("call", MoranEnglishSwipeHelper.formatCommitText("call", "明天，", true))
+        assertEquals("call", MoranEnglishSwipeHelper.formatCommitText("call", "他说“", true))
+        assertEquals("call", MoranEnglishSwipeHelper.formatCommitText("call", "好”", true))
         assertEquals("world", MoranEnglishSwipeHelper.formatCommitText("world", "https://", true))
         assertEquals("world", MoranEnglishSwipeHelper.formatCommitText("world", "foo_", true))
         assertEquals("world", MoranEnglishSwipeHelper.formatCommitText("world", "hello", false))
@@ -1003,12 +1008,14 @@ class MoranSwipeAlignmentTest {
         assertTrue(MoranEnglishSwipeHelper.isNoAutoSpaceInputType(0x00000021)) // TEXT | VARIATION_EMAIL_ADDRESS
         assertFalse(MoranEnglishSwipeHelper.isNoAutoSpaceInputType(0x00000001)) // plain TEXT
 
-        // 3) 英文顶栏 Gboard 同款多候选一键替换 + 退格整词撤销完整生命周期
+        // 3) 英文顶栏隐藏已上屏 Top-1（仅显示 Top-2/3/4 备选替换词）+ 原子替换 + 退格整词撤销 + 个人词典确认
         val coord = MoranSwipeCoordinator()
         var barState: MoranSwipeCoordinator.EnglishCandidateBarState? = null
+        val enConfirmed = ArrayList<Pair<String, Boolean>>()
         coord.onEnglishCandidatesChanged = { barState = it }
+        coord.onEnglishConfirmed = { w, isAlt -> enConfirmed.add(w to isAlt) }
 
-        // 带前导空格上屏 " hello" (len=6)，4 个候选展开顶栏
+        // 带前导空格上屏 " hello" (len=6)，顶栏仅展露 3 个备选替换词 ["hell", "help", "helo"]（activeIndex=-1）
         coord.recordEnglishCommit(
             committedLen = 6,
             words = listOf("hello", "hell", "help", "helo"),
@@ -1016,35 +1023,276 @@ class MoranSwipeAlignmentTest {
             leadingSpace = true
         )
         assertNotNull(barState)
-        assertEquals(4, barState!!.words.size)
-        assertEquals(0, barState!!.activeIndex)
+        assertEquals(listOf("hell", "help", "helo"), barState!!.words)
+        assertEquals(-1, barState!!.activeIndex)
 
-        // 点击备选 2 ("help") -> 删除旧 6 字符，写入 " help"（保留前导空格），并立刻收起顶栏（Gboard 同款）
-        val repl1 = coord.prepareEnglishReplacement(2)
+        // 点击备选 1 ("help") -> 删除旧 6 字符，写入 " help"（保留前导空格），立刻收起顶栏并记录备选纠偏学习
+        val repl1 = coord.prepareEnglishReplacement(1)
         assertNotNull(repl1)
         assertEquals(6, repl1!!.first)
         assertEquals(" help", repl1.second)
-        assertNull("Selecting an English candidate must immediately dismiss the top bar", barState)
+        assertNull("Selecting an English alternative must immediately dismiss the top bar", barState)
+        assertEquals(listOf("help" to true), enConfirmed)
 
         // 收起后紧接着按退格 -> 依然能一键整词删掉刚换好的 5 字符 (" help")
         assertEquals(5, coord.consumeEnglishBackspaceUndo())
         assertEquals(0, coord.consumeEnglishBackspaceUndo())
 
-        // 点击当前已高亮的首选词 (0) -> 确认采用、立刻收起顶栏、返回 null 不重复改字，且保留退格整词撤销
-        coord.recordEnglishCommit(6, listOf("hello", "help"), activeIdx = 0, leadingSpace = true)
-        assertNotNull(barState)
-        assertNull(coord.prepareEnglishReplacement(0))
-        assertNull(barState)
-        assertEquals(6, coord.consumeEnglishBackspaceUndo())
-
-        // 无前导空格（空框起手）替换候选时不乱加空格且立刻收起；仅 1 词时不遮挡顶栏
+        // 仅 2 词时顶栏展示 1 个备选替换词；若直接整词撤销则绝不误学
         coord.recordEnglishCommit(5, listOf("world", "would"), activeIdx = 0, leadingSpace = false)
-        assertEquals(Pair(5, "would"), coord.prepareEnglishReplacement(1))
-        assertNull(barState)
+        assertNotNull(barState)
+        assertEquals(listOf("would"), barState!!.words)
         assertEquals(5, coord.consumeEnglishBackspaceUndo())
+        assertNull(barState)
+        assertEquals(1, enConfirmed.size)
 
+        // 无前导空格（空框起手）替换候选时不乱加空格；连续滑下一词时自动确认上一词学习
+        coord.recordEnglishCommit(4, listOf("make", "male"), activeIdx = 0, leadingSpace = false)
+        coord.recordEnglishCommit(5, listOf("call", "cal"), activeIdx = 0, leadingSpace = true)
+        assertEquals(2, enConfirmed.size)
+        assertEquals("make" to false, enConfirmed[1])
+        assertEquals(Pair(5, " cal"), coord.prepareEnglishReplacement(0))
+        assertNull(barState)
+        assertEquals(4, coord.consumeEnglishBackspaceUndo())
+
+        // 仅 1 词时无备选不遮挡顶栏
         coord.recordEnglishCommit(3, listOf("the"), activeIdx = 0, leadingSpace = false)
         assertNull(barState)
+    }
+
+    @Test
+    fun testEnglishDoubleLetterBeamAndPersonalBigram() {
+        val enTrieFile = resolveM3File("m3/assets/moran_en_trie.bin")
+        val enTrie = enTrieFile.inputStream().use { MoranBinaryTrie.load(it) }
+        val kc = standardQwertyNormalizedCenters()
+
+        // 1) 不画圈直滑 c -> a -> l（无 blank 分隔的连续双字母），启用同帧/无 blank 叠字展开后 "call" 必须压过 "cal"
+        fun synthStraight(skeleton: String): FloatArray {
+            val seqLen = 64
+            val vocabSize = 27
+            val lp = FloatArray(seqLen * vocabSize) { -14f }
+            for (t in 0 until seqLen) lp[t * vocabSize + 26] = -0.01f
+            val step = 48 / maxOf(1, skeleton.length - 1)
+            for (i in skeleton.indices) {
+                val f = 6 + i * step
+                val ci = skeleton[i] - 'a'
+                lp[f * vocabSize + 26] = -9f
+                lp[f * vocabSize + ci] = -0.03f
+            }
+            return lp
+        }
+
+        for ((skeleton, expected) in listOf("cal" to "call", "god" to "good", "slep" to "sleep")) {
+            val lp = synthStraight(skeleton)
+            val sIdx = skeleton.first() - 'a'
+            val eIdx = skeleton.last() - 'a'
+            val res = enTrie.decode(
+                logEmissions = lp,
+                startX = kc[sIdx * 2], startY = kc[sIdx * 2 + 1],
+                endX = kc[eIdx * 2], endY = kc[eIdx * 2 + 1],
+                keyCenters = kc,
+                beamWidth = 64,
+                topK = 4,
+                enableOpenSyllable = false,
+                doubleLetterPenalty = 0.50,
+                sameFrameDoublePenalty = 1.05
+            )
+            assertTrue("Expected non-empty candidates for $skeleton", res.isNotEmpty())
+            assertEquals("Straight-swiped '$skeleton' must rank '$expected' Top-1, got ${res.map { it.code }}", expected, res[0].code)
+        }
+
+        // 2) 英文独立个人活词典支持单字母冠词/代词（a -> call）25 秒上下文搭配与 TSV 持久化
+        val enLex = MoranPersonalLexicon(
+            maxEntries = 1000, maxBonus = 0.65, maxBigrams = 1500, maxBigramBonus = 0.75,
+            contextWindowMs = 25_000L, minCodeLen = 1, maxCodeLen = 16
+        )
+        val t0 = 5_000_000L
+        enLex.observeAccepted("a", isOov = false, nowMs = t0)
+        enLex.observeAccepted("call", isOov = false, nowMs = t0 + 2_000L)
+        enLex.observeAccepted("a", isOov = false, nowMs = t0 + 40_000L)
+        val boosted = enLex.scoreBonus("call", nowMs = t0 + 43_000L)
+        val unboosted = enLex.scoreBonus("cal", nowMs = t0 + 43_000L)
+        assertTrue("Expected 'a call' context boost ($boosted > $unboosted)", boosted > unboosted + 0.35)
+
+        val restored = MoranPersonalLexicon(minCodeLen = 1, maxCodeLen = 16)
+        restored.loadTsv(enLex.serializeTsv())
+        assertEquals(2, restored.size())
+        assertEquals(1, restored.bigramSize())
+    }
+
+    @Test
+    fun testChineseModeMixedEnglishGateAndZeroFalseTrigger() {
+        val cnTrie = resolveM3File("m3/assets/moran_trie_public.bin").inputStream().use { MoranBinaryTrie.load(it) }
+        val enTrie = resolveM3File("m3/assets/moran_en_trie.bin").inputStream().use { MoranBinaryTrie.load(it) }
+
+        // 1) 5+ 字母高频词（github / python）声学领先中文库内词 >= 2.0 且不在中文树内 -> 触发并保留原中文 Top-1 作紫边备选
+        val cnFake = listOf(
+            MoranSwipeCandidate("gorjyb", "gorjyb", -12.0, -14.0, 0),
+            MoranSwipeCandidate("gtyb", "沟通", -13.0, -15.0, 0)
+        )
+        val enGit = listOf(MoranSwipeCandidate("github", "GitHub", -2.5, -4.0, 0))
+        val mergedGit = MoranMixedEnglishHelper.mergeIfTriggered(cnFake, enGit, cnTrie, enTrie, topK = 5)
+        assertEquals("github", mergedGit[0].code)
+        assertEquals("GitHub", mergedGit[0].preview)
+        assertTrue((mergedGit[0].flags and MoranBinaryTrie.FLAG_MIXED_EN) != 0)
+        assertEquals("Original CN Top-1 must stay as alt chip", "gorjyb", mergedGit[1].code)
+
+        // 2) 4 字母合法双拼撞车（veto = ve+to, 低词频 lw~1.21, diff=+3.71）严禁误触发
+        val cnVeto = listOf(MoranSwipeCandidate("veo", "这", -2.0, -4.0, 0))
+        val enVeto = listOf(MoranSwipeCandidate("veto", "veto", -0.1, -0.29, 0))
+        val mergedVeto = MoranMixedEnglishHelper.mergeIfTriggered(cnVeto, enVeto, cnTrie, enTrie, topK = 5)
+        assertEquals("4-letter ZRM collision 'veto' must NOT hijack Chinese", "veo", mergedVeto[0].code)
+
+        // 3) 英文词本身已存在于中文前缀树（如 code）必须放行给中文，绝不误杀
+        assertNotNull("Sanity: 'code' exists in CN trie", cnTrie.lookupPreview("code"))
+        val cnCode = listOf(MoranSwipeCandidate("code", "错的", -3.0, -5.0, 0))
+        val enCode = listOf(MoranSwipeCandidate("code", "code", -0.1, -1.0, 0))
+        val mergedCode = MoranMixedEnglishHelper.mergeIfTriggered(cnCode, enCode, cnTrie, enTrie, topK = 5)
+        assertEquals("code", mergedCode[0].code)
+        assertEquals(0, mergedCode[0].flags and MoranBinaryTrie.FLAG_MIXED_EN)
+
+        // 4) 中文态误混入的 3 字母短词绝不触发
+        val enShort = listOf(MoranSwipeCandidate("the", "the", 2.0, -0.2, 0))
+        val mergedShort = MoranMixedEnglishHelper.mergeIfTriggered(cnFake, enShort, cnTrie, enTrie, topK = 5)
+        assertEquals("gorjyb", mergedShort[0].code)
+    }
+
+    @Test
+    fun testOctagramEncodingSyntheticGramAndCrossCodeRerank() {
+        // 1) 1:1 校验 librime-octagram 变长编码（ASCII、常规 CJK、低字节 0x00 如 U+4E00 '一'）
+        assertArrayEquals(byteArrayOf(0x61, 0x24), MoranOctagramScorer.encode("a$"))
+        // '一' = 0x4E00 -> (0xE1, (0x4E + 0x40)=0x8E)
+        assertArrayEquals(byteArrayOf(0xE1.toByte(), 0x8E.toByte()), MoranOctagramScorer.encode("一"))
+        // '在' = 0x5728 -> (0x57 + 0x40 = 0x97, 0x28)
+        val zaiEnc = MoranOctagramScorer.encode("在")
+        assertArrayEquals(byteArrayOf(0x97.toByte(), 0x28), zaiEnc)
+        val phraseEnc = MoranOctagramScorer.encode("不在意")
+        assertEquals(3, MoranOctagramScorer.unicodeLen(phraseEnc, phraseEnc.size))
+        assertEquals(2, MoranOctagramScorer.nextPos(phraseEnc, 0))
+
+        // 2) 光标前汉字上下文提取：遇标点/空格/换行/英文立刻截断，不跨句污染
+        assertEquals("今天晚上", MoranOctagramScorer.extractTrailingCjkContext("你好，今天晚上", 6))
+        assertEquals("", MoranOctagramScorer.extractTrailingCjkContext("今天很开心。", 6))
+        assertEquals("", MoranOctagramScorer.extractTrailingCjkContext("hello ", 6))
+        assertEquals("明天", MoranOctagramScorer.extractTrailingCjkContext("hello明天", 6))
+        assertEquals("一二三四五六", MoranOctagramScorer.extractTrailingCjkContext("零一二三四五六", 6))
+
+        // 3) 构造合法的迷你 Rime::Grammar/1.0 Darts-clone 二进制测试夹具：
+        //    存入三条搭配：
+        //      "不在"   -> 15.2751 (半截前缀高分！测试整词优先不被半截盖死)
+        //      "不在意" -> 12.6364
+        //      "不在于" ->  8.9781
+        //      "不看"   -> 16.0000 (单字高频搭配，测试禁止单字反杀多字词)
+        val entries = listOf(
+            MoranOctagramScorer.encode("不在") to 152751,
+            MoranOctagramScorer.encode("不在意") to 126364,
+            MoranOctagramScorer.encode("不在于") to 89781,
+            MoranOctagramScorer.encode("不看") to 160000
+        )
+        // 简单无冲突 Darts-clone 数组构造器（每个节点单独分配不重叠的 256 槽位，完全满足 Darts 遍历语义）
+        class Node {
+            val children = LinkedHashMap<Int, Node>()
+            var leafVal: Int? = null
+            var pos: Int = 0
+            var base: Int = 0
+        }
+        val root = Node()
+        for ((bytes, v) in entries) {
+            var cur = root
+            for (b in bytes) {
+                val bi = b.toInt() and 0xFF
+                cur = cur.children.getOrPut(bi) { Node() }
+            }
+            cur.leafVal = v
+        }
+        val allNodes = ArrayList<Node>()
+        fun collect(n: Node) {
+            allNodes.add(n)
+            for (c in n.children.values) collect(c)
+        }
+        collect(root)
+        var nextBlock = 1
+        for (n in allNodes) {
+            if (n.children.isNotEmpty() || n.leafVal != null) {
+                val base = nextBlock shl 8
+                n.base = base
+                nextBlock++
+            }
+        }
+        val arrSize = nextBlock shl 8
+        val units = IntArray(arrSize)
+        fun encodeUnit(nodePos: Int, labelByte: Int, hasLeaf: Boolean, base: Int): Int {
+            val off = nodePos xor base
+            assertTrue("offset must fit without shift", off < (1 shl 22))
+            return (off shl 10) or (if (hasLeaf) (1 shl 8) else 0) or (labelByte and 0xFF)
+        }
+        units[0] = encodeUnit(0, 0, root.leafVal != null, root.base)
+        fun fill(n: Node) {
+            if (n.leafVal != null) {
+                units[n.base] = (1 shl 31) or (n.leafVal!! and 0x7FFFFFFF)
+            }
+            for ((bi, child) in n.children) {
+                val cPos = n.base xor bi
+                child.pos = cPos
+                val childBase = if (child.children.isNotEmpty() || child.leafVal != null) child.base else cPos
+                units[cPos] = encodeUnit(cPos, bi, child.leafVal != null, childBase)
+                fill(child)
+            }
+        }
+        fill(root)
+
+        val tmpDir = java.nio.file.Files.createTempDirectory("moran_gram_test_").toFile()
+        try {
+            val gramFile = java.io.File(tmpDir, "zh-hans-t-essay-bgw.gram")
+            val bb = java.nio.ByteBuffer.allocate(44 + arrSize * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val magic = "Rime::Grammar/1.0".toByteArray(Charsets.US_ASCII)
+            bb.put(magic)
+            bb.position(32)
+            bb.putInt(0)       // db_checksum
+            bb.putInt(arrSize) // double_array_size
+            bb.putInt(4)       // relative offset from byte 40 -> byte 44
+            for (u in units) bb.putInt(u)
+            gramFile.writeBytes(bb.array())
+
+            // 验证 discoverGramFile 优先选择词级 bgw 而非字级 bgc
+            val bgcDummy = java.io.File(tmpDir, "zh-hans-t-essay-bgc.gram").apply { writeBytes(ByteArray(128)) }
+            assertEquals(gramFile.name, MoranOctagramScorer.discoverGramFile(tmpDir)?.name)
+            // 损坏/截断文件必须安全返回 null 绝不崩溃
+            assertNull(MoranOctagramScorer.open(bgcDummy))
+
+            MoranOctagramScorer.open(gramFile)!!.use { scorer ->
+                assertFalse(scorer.isCharLevelGram)
+                // 原版前缀 max 会被 "不在"(15.2751) 盖平；整词优先必须精确拉开 +3.658 分！
+                val rawYi = scorer.queryRaw("我不", "在意")
+                val rawYu = scorer.queryRaw("我不", "在于")
+                assertEquals(rawYi, rawYu, 1e-4)
+
+                val wwYi = scorer.queryWholeWord("我不", "在意", minColloc = 3)
+                val wwYu = scorer.queryWholeWord("我不", "在于", minColloc = 3)
+                assertEquals(0.6364, wwYi, 1e-3)
+                assertEquals(-3.0219, wwYu, 1e-3)
+                assertTrue("Whole-word priority must separate 在意 vs 在于 by ~3.66", wwYi - wwYu > 3.5)
+
+                // 胶着声学分（差 0.40）经 .gram 跨码重排翻盘选对「在意」；同时禁止单字「看」靠高搭配反杀双字词
+                val tied = listOf(
+                    MoranSwipeCandidate("zayu", "在于", -5.00, -6.00, 0),
+                    MoranSwipeCandidate("zayi", "在意", -5.40, -6.40, 0),
+                    MoranSwipeCandidate("kj", "看", -5.20, -6.20, 0)
+                )
+                val reranked = scorer.rerankCandidates(tied, "我不", marginGate = 2.5, gramWeight = 0.22)
+                assertEquals("Context '我不' must promote '在意' over '在于' and block single-char '看'", "zayi", reranked[0].code)
+
+                // 声学分差超过门控 (>= 2.5) 时严禁干预原排序
+                val clear = listOf(
+                    MoranSwipeCandidate("zayu", "在于", -2.00, -3.00, 0),
+                    MoranSwipeCandidate("zayi", "在意", -5.00, -6.00, 0)
+                )
+                val kept = scorer.rerankCandidates(clear, "我不", marginGate = 2.5, gramWeight = 0.22)
+                assertEquals("zayu", kept[0].code)
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
     }
 
     @Test

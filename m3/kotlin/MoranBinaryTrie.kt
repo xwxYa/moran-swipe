@@ -51,6 +51,7 @@ class MoranBinaryTrie private constructor(
         const val FLAG_CHAR_AUX = 16
         const val FLAG_SHORT4 = 32
         const val FLAG_SYLLABLE = 64
+        const val FLAG_MIXED_EN = 128
 
         private const val NEG_INF = -1e30
         private const val LETTERS = "abcdefghijklmnopqrstuvwxyz"
@@ -379,6 +380,19 @@ class MoranBinaryTrie private constructor(
         return decodePreview(nid, code)
     }
 
+    fun lookupTopLogW(code: String): Double {
+        var nid = 0
+        for (ch in code) {
+            val idx = ch - 'a'
+            if (idx !in 0..25) return Double.NaN
+            nid = findChild(nid, idx)
+            if (nid < 0) return Double.NaN
+        }
+        val ef = entryFlags[nid].toInt() and 0xFF
+        if ((ef and ENTRY_HAS_CODE) == 0) return Double.NaN
+        return topLogW[nid].toDouble()
+    }
+
     private fun decodePreview(nid: Int, fallback: String): String {
         val pl = previewLen[nid].toInt() and 0xFFFF
         if (pl <= 0) return fallback
@@ -686,12 +700,17 @@ class MoranBinaryTrie private constructor(
         personalLexicon: MoranPersonalLexicon? = null,
         extraThumbWx: DoubleArray? = null,
         extraThumbWy: DoubleArray? = null,
-        enableOpenEnglish: Boolean = false
+        enableOpenEnglish: Boolean = false,
+        doubleLetterPenalty: Double = Double.NaN,
+        sameFrameDoublePenalty: Double = Double.NaN
     ): List<MoranSwipeCandidate> {
         val blankIdx = vocabSize - 1
         val maxCodeLen = 20
         val effBeam = max(beamWidth, 1)
-        val maxNext = max(effBeam * (min(topKCharsPerStep, 26) + 2) + 32, 256)
+        val allowSoftDouble = !doubleLetterPenalty.isNaN()
+        val allowSameFrameDouble = !sameFrameDoublePenalty.isNaN()
+        val branchMult = if (allowSameFrameDouble) 2 else 1
+        val maxNext = max(effBeam * (min(topKCharsPerStep, 26) * branchMult + 2) + 32, 256)
         var htCap = 256
         while (htCap < maxNext * 2) htCap = htCap shl 1
         val htMask = htCap - 1
@@ -768,7 +787,15 @@ class MoranBinaryTrie private constructor(
 
             var nxtCount = 0
 
-            fun addState(nid: Int, isBlank: Boolean, v: Double, lastC: Int, srcSlot: Int, appendCharIdx: Int) {
+            fun addState(
+                nid: Int,
+                isBlank: Boolean,
+                v: Double,
+                lastC: Int,
+                srcSlot: Int,
+                appendCharIdx: Int,
+                appendCharIdx2: Int = -1
+            ) {
                 var pos = ((nid * -1640531527) xor (nid ushr 16)) and htMask
                 while (true) {
                     val k = htKey[pos]
@@ -802,12 +829,16 @@ class MoranBinaryTrie private constructor(
                         if (srcLen > 0) {
                             System.arraycopy(curChars, srcOff, nxtChars, dstOff, srcLen)
                         }
-                        if (appendCharIdx >= 0 && srcLen < maxCodeLen) {
-                            nxtChars[dstOff + srcLen] = ('a'.code + appendCharIdx).toByte()
-                            nxtLen[slot] = srcLen + 1
-                        } else {
-                            nxtLen[slot] = srcLen
+                        var outLen = srcLen
+                        if (appendCharIdx >= 0 && outLen < maxCodeLen) {
+                            nxtChars[dstOff + outLen] = ('a'.code + appendCharIdx).toByte()
+                            outLen++
                         }
+                        if (appendCharIdx2 >= 0 && outLen < maxCodeLen) {
+                            nxtChars[dstOff + outLen] = ('a'.code + appendCharIdx2).toByte()
+                            outLen++
+                        }
+                        nxtLen[slot] = outLen
                         return
                     }
                     pos = (pos + 1) and htMask
@@ -841,8 +872,19 @@ class MoranBinaryTrie private constructor(
                         if (pb > NEG_INF * 0.5) {
                             addState(child, false, pb + lpC, cIdx, i, cIdx)
                         }
+                        // 英文双字母轻代价无 blank 跃迁：专治不画圈直滑双字母词（call / good / cool / sleep）
+                        if (allowSoftDouble && pnb > NEG_INF * 0.5) {
+                            addState(child, false, pnb + lpC - doubleLetterPenalty, cIdx, i, cIdx)
+                        }
                     } else {
                         addState(child, false, pTotal + lpC, cIdx, i, cIdx)
+                        // 同帧单步叠字展开：覆盖仅亮 1 帧的直穿双字母词（good / cool / book / sleep / call）
+                        if (allowSameFrameDouble) {
+                            val child2 = findChild(child, cIdx)
+                            if (child2 >= 0) {
+                                addState(child2, false, pTotal + lpC - sameFrameDoublePenalty, cIdx, i, cIdx, cIdx)
+                            }
+                        }
                     }
                 }
             }

@@ -38,14 +38,15 @@ class MoranSwipeCoordinator {
     private var dirtyByManualTap: Boolean = false
     private var selectedAltInSession: Boolean = false
     private var pendingAdaptMeta: PendingAdaptMeta? = null
-    private var englishWords: List<String> = emptyList()
-    private var englishActiveIndex: Int = -1
+    private var englishAltWords: List<String> = emptyList()
+    private var pendingEnglishWord: String? = null
     private var lastEnglishLeadingSpace: Boolean = false
     private var lastEnglishCommitLen: Int = 0
     private var suppressEmptyUntilNs: Long = 0L
 
     var onAlternativesChanged: ((List<AltChip>) -> Unit)? = null
     var onSwipeConfirmed: ((code: String, isOov: Boolean, isAltSelected: Boolean, meta: PendingAdaptMeta?) -> Unit)? = null
+    var onEnglishConfirmed: ((word: String, isAltSelected: Boolean) -> Unit)? = null
     var onLivePreviewChanged: ((text: String?, cancelArmed: Boolean) -> Unit)? = null
     var onEnglishCandidatesChanged: ((EnglishCandidateBarState?) -> Unit)? = null
 
@@ -77,11 +78,16 @@ class MoranSwipeCoordinator {
         val meta = pendingAdaptMeta
         if (meta != null) {
             val cand = candidates[idx]
-            val isOov = cand.code.length >= 4 && (cand.flags and MoranBinaryTrie.FLAG_SYLLABLE) != 0
+            val isMixedEn = (cand.flags and MoranBinaryTrie.FLAG_MIXED_EN) != 0
+            val isOov = !isMixedEn && cand.code.length >= 4 && (cand.flags and MoranBinaryTrie.FLAG_SYLLABLE) != 0
             val wasAlt = selectedAltInSession
             pendingAdaptMeta = null
             selectedAltInSession = false
-            onSwipeConfirmed?.invoke(cand.code, isOov, wasAlt, meta)
+            if (isMixedEn) {
+                onEnglishConfirmed?.invoke(cand.code, wasAlt)
+            } else {
+                onSwipeConfirmed?.invoke(cand.code, isOov, wasAlt, meta)
+            }
         } else {
             selectedAltInSession = false
         }
@@ -194,74 +200,86 @@ class MoranSwipeCoordinator {
         return false
     }
 
-    /** 记录最近一次英文滑行直接上屏的候选列表与长度，供顶栏一键替换与退格整词撤销。 */
+    private fun confirmPendingEnglishIfAny() {
+        val word = pendingEnglishWord ?: return
+        pendingEnglishWord = null
+        onEnglishConfirmed?.invoke(word, false)
+    }
+
+    /** 记录最近一次英文滑行直接上屏的候选列表与长度；顶栏隐藏已上屏 Top-1，把全部展示位留给备选替换词。 */
     fun recordEnglishCommit(
         committedLen: Int,
         words: List<String> = emptyList(),
         activeIdx: Int = 0,
         leadingSpace: Boolean = false
     ) {
-        clear()
+        confirmPendingEnglishIfAny()
+        clear(discardPendingEnglish = true)
         val dedup = words.filter { it.isNotBlank() }.distinct().take(4)
         lastEnglishCommitLen = committedLen.coerceAtLeast(0)
         lastEnglishLeadingSpace = leadingSpace
-        if (dedup.size >= 2 && activeIdx in dedup.indices && lastEnglishCommitLen > 0) {
-            englishWords = dedup
-            englishActiveIndex = activeIdx
-            onEnglishCandidatesChanged?.invoke(EnglishCandidateBarState(dedup, activeIdx))
+        val committed = if (activeIdx in dedup.indices) dedup[activeIdx] else dedup.firstOrNull()
+        pendingEnglishWord = if (lastEnglishCommitLen > 0 && !committed.isNullOrBlank()) committed else null
+
+        val alts = if (activeIdx in dedup.indices) {
+            dedup.filterIndexed { idx, _ -> idx != activeIdx }.take(3)
         } else {
-            englishWords = emptyList()
-            englishActiveIndex = -1
+            emptyList()
+        }
+        if (alts.isNotEmpty() && lastEnglishCommitLen > 0) {
+            englishAltWords = alts
+            onEnglishCandidatesChanged?.invoke(EnglishCandidateBarState(alts, -1))
+        } else {
+            englishAltWords = emptyList()
             onEnglishCandidatesChanged?.invoke(null)
         }
     }
 
     /**
-     * 用户点击顶栏英文候选词（Gboard 同款点击即定选并立刻收起顶栏）：
-     * - 点击备选词：返回 (需删除的旧字符数, 应写入的新字符串) 原地替换，更新退格整词长度，同时立刻收起顶栏；
-     * - 点击当前已高亮的首选词：确认保留当前词并立刻收起顶栏，返回 null 无需重复改字。
+     * 用户点击顶栏英文备选替换词：
+     * 原子级原地替换刚上屏的单词（保持前导空格状态），立刻收起顶栏，更新退格整词长度并确认个人词典学习。
      */
     fun prepareEnglishReplacement(targetIndex: Int): Pair<Int, String>? {
-        if (targetIndex !in englishWords.indices || lastEnglishCommitLen <= 0) {
+        if (targetIndex !in englishAltWords.indices || lastEnglishCommitLen <= 0) {
             clearEnglishCandidateBarOnly()
             return null
         }
-        val isSame = targetIndex == englishActiveIndex
         val oldLen = lastEnglishCommitLen
-        val newWord = englishWords[targetIndex]
+        val newWord = englishAltWords[targetIndex]
         val newText = if (lastEnglishLeadingSpace) " $newWord" else newWord
-        // 无论选了首选还是备选，点击后立即收起候选条归还清爽工具栏（同时保留退格一键整词撤销）
         clearEnglishCandidateBarOnly()
-        if (isSame) {
-            return null
-        }
+        pendingEnglishWord = null
+        onEnglishConfirmed?.invoke(newWord, true)
         lastEnglishCommitLen = newText.length
         return Pair(oldLen, newText)
     }
 
     private fun clearEnglishCandidateBarOnly() {
-        val hadBar = englishWords.isNotEmpty()
-        englishWords = emptyList()
-        englishActiveIndex = -1
+        val hadBar = englishAltWords.isNotEmpty()
+        englishAltWords = emptyList()
         if (hadBar) {
             onEnglishCandidatesChanged?.invoke(null)
         }
     }
 
-    /** 若刚滑完英文紧接着按退格，返回应删除的整词字符数并清零、收起顶栏英文条；否则返回 0。 */
+    /** 若刚滑完英文紧接着按退格，返回应删除的整词字符数并丢弃待学习词、收起顶栏英文条；否则返回 0。 */
     fun consumeEnglishBackspaceUndo(): Int {
         val len = lastEnglishCommitLen
         if (len > 0) {
-            clearEnglishUndo()
+            clearEnglishUndo(confirmPending = false)
             return len
         }
         return 0
     }
 
-    fun clearEnglishUndo() {
-        val hadBar = englishWords.isNotEmpty()
-        englishWords = emptyList()
-        englishActiveIndex = -1
+    fun clearEnglishUndo(confirmPending: Boolean = true) {
+        if (confirmPending) {
+            confirmPendingEnglishIfAny()
+        } else {
+            pendingEnglishWord = null
+        }
+        val hadBar = englishAltWords.isNotEmpty()
+        englishAltWords = emptyList()
         lastEnglishLeadingSpace = false
         lastEnglishCommitLen = 0
         if (hadBar) {
@@ -269,10 +287,10 @@ class MoranSwipeCoordinator {
         }
     }
 
-    fun clear() {
+    fun clear(discardPendingEnglish: Boolean = false) {
         pendingAdaptMeta = null
         selectedAltInSession = false
-        clearEnglishUndo()
+        clearEnglishUndo(confirmPending = !discardPendingEnglish)
         if (candidates.isNotEmpty() || activeIndex != -1) {
             candidates = emptyList()
             activeIndex = -1

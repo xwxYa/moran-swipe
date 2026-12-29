@@ -30,6 +30,35 @@ def patch_once(path: pathlib.Path, marker: str, target: str, replacement: str) -
     return f"PATCHED: {path.name}"
 
 
+def upsert_strings(xml_path: pathlib.Path, entries: dict[str, str]) -> str:
+    """幂等写入或原地更新 Android strings.xml 词条（新旧源码树统一一版真源）。"""
+    if not xml_path.exists():
+        return f"SKIP (missing): {xml_path.parent.name}/{xml_path.name}"
+    txt = xml_path.read_text(encoding="utf-8")
+    new_txt = txt
+    updated = 0
+    inserted: list[str] = []
+    for key, val in entries.items():
+        line = f'    <string name="{key}">{val}</string>'
+        pat = re.compile(rf'^[ \t]*<string name="{re.escape(key)}">[^<]*</string>[ \t]*$', re.M)
+        if pat.search(new_txt):
+            replaced = pat.sub(lambda _: line, new_txt, count=1)
+            if replaced != new_txt:
+                new_txt = replaced
+                updated += 1
+        else:
+            inserted.append(line)
+    if inserted:
+        anchor = "</resources>"
+        if anchor not in new_txt:
+            raise RuntimeError(f"Anchor {anchor} not found in {xml_path}")
+        new_txt = new_txt.replace(anchor, "\n".join(inserted) + "\n" + anchor, 1)
+    if new_txt != txt:
+        xml_path.write_text(new_txt, encoding="utf-8", newline="\n")
+        return f"UPSERTED {xml_path.parent.name}/{xml_path.name} (updated={updated}, added={len(inserted)})"
+    return f"SKIP (up-to-date): {xml_path.parent.name}/{xml_path.name}"
+
+
 def apply_all(
     repo_dir: pathlib.Path,
     m3_root: pathlib.Path,
@@ -50,6 +79,8 @@ def apply_all(
         "MoranSwipeFeatures.kt",
         "MoranBinaryTrie.kt",
         "MoranPersonalAdaptation.kt",
+        "MoranOctagramScorer.kt",
+        "MoranSettingsFragment.kt",
         "MoranPackageImporter.kt",
         "MoranOnnxEngine.kt",
         "MoranSwipeOverlayView.kt",
@@ -213,415 +244,241 @@ def apply_all(
         )
     )
 
-    # 4) strings.xml (en & zh-rCN)
-    print(
-        patch_once(
-            app_res / "values/strings.xml",
-            'name="moran_swipe_enabled"',
-            '    <string name="keyboard_side_padding">Keyboard side padding</string>\n',
-            '    <string name="keyboard_side_padding">Keyboard side padding</string>\n'
-            '    <string name="moran_swipe_enabled">Moran neural glide typing</string>\n'
-            '    <string name="one_handed_mode">One-handed mode</string>\n'
-            '    <string name="one_handed_off">Off</string>\n'
-            '    <string name="one_handed_right">Right-handed</string>\n'
-            '    <string name="one_handed_left">Left-handed</string>\n'
-            '    <string name="one_handed_width_percent">One-handed keyboard width</string>\n',
-        )
-    )
-    print(
-        patch_once(
-            app_res / "values/strings.xml",
-            'name="swipe_trail_style"',
-            '    <string name="one_handed_width_percent">One-handed keyboard width</string>\n',
-            '    <string name="one_handed_width_percent">One-handed keyboard width</string>\n'
-            '    <string name="swipe_trail_style">Swipe trail style</string>\n'
-            '    <string name="swipe_trail_theme_ribbon">Theme ribbon (Gboard)</string>\n'
-            '    <string name="swipe_trail_ink">Minimal ink</string>\n'
-            '    <string name="swipe_trail_aurora">Slender aurora</string>\n'
-            '    <string name="swipe_trail_hidden">Hidden</string>\n',
-        )
-    )
-    print(
-        patch_once(
-            app_res / "values/strings.xml",
-            'name="one_handed_horizontal_bias"',
-            '    <string name="swipe_trail_hidden">Hidden</string>\n',
-            '    <string name="swipe_trail_hidden">Hidden</string>\n'
-            '    <string name="one_handed_horizontal_bias">One-handed horizontal position</string>\n'
-            '    <string name="one_handed_resize">Resize keyboard</string>\n'
-            '    <string name="moran_telemetry_enabled">Local swipe &amp; tap logging</string>\n'
-            '    <string name="moran_telemetry_enabled_summary">Save local anonymous coordinates for personal fine-tuning (off in password fields)</string>\n',
-        )
-    )
-    print(
-        patch_once(
-            app_res / "values/strings.xml",
-            'name="tap_heatmap_mode"',
-            '    <string name="moran_telemetry_enabled_summary">Save local anonymous coordinates for personal fine-tuning (off in password fields)</string>\n',
-            '    <string name="moran_telemetry_enabled_summary">Save local anonymous coordinates for personal fine-tuning (off in password fields)</string>\n'
-            '    <string name="tap_heatmap_mode">Dynamic key hitbox</string>\n'
-            '    <string name="tap_heatmap_off">Off</string>\n'
-            '    <string name="tap_heatmap_light">Light</string>\n'
-            '    <string name="tap_heatmap_standard">Standard</string>\n'
-            '    <string name="tap_heatmap_strong">Strong</string>\n'
-            '    <string name="broken_code_mode">Smart typo recovery</string>\n'
-            '    <string name="broken_code_off">Off</string>\n'
-            '    <string name="broken_code_chip_only">Chip suggestion only</string>\n'
-            '    <string name="broken_code_auto_correct">Auto-correct broken code</string>\n'
-            '    <string name="tap_adaptive_bias_enabled">Local thumb offset learning</string>\n'
-            '    <string name="tap_adaptive_bias_summary">Silently adapt per-layout tap bias locally (Full / Left / Right)</string>\n'
-            '    <string name="tap_adaptive_bias_reset">Reset learned thumb offset</string>\n'
-            '    <string name="tap_adaptive_bias_reset_summary">Toggle once to clear all locally learned tap biases</string>\n'
-            '    <string name="tap_debug_overlay_enabled">Dynamic hitbox debug overlay</string>\n'
-            '    <string name="tap_debug_overlay_summary">Show translucent predicted key heatboxes and raw tap points</string>\n',
-        )
-    )
-    print(
-        patch_once(
-            app_res / "values/strings.xml",
-            'name="moran_open_syllable_enabled"',
-            '    <string name="tap_debug_overlay_summary">Show translucent predicted key heatboxes and raw tap points</string>\n',
-            '    <string name="tap_debug_overlay_summary">Show translucent predicted key heatboxes and raw tap points</string>\n'
-            '    <string name="moran_open_syllable_enabled">Open double-pinyin free swipe</string>\n'
-            '    <string name="moran_open_syllable_enabled_summary">Allow out-of-vocabulary words &amp; phrases via valid ZRM syllables (Rime gram composes hanzi)</string>\n'
-            '    <string name="moran_telemetry_clear">Clear local training logs</string>\n'
-            '    <string name="moran_telemetry_clear_summary">Toggle once to delete all local telemetry-*.jsonl files immediately</string>\n'
-            '    <string name="moran_telemetry_cleared_toast">Cleared %d local telemetry file(s)</string>\n',
-        )
-    )
-    print(
-        patch_once(
-            app_res / "values/strings.xml",
-            'name="moran_live_preview_enabled"',
-            '    <string name="moran_telemetry_cleared_toast">Cleared %d local telemetry file(s)</string>\n',
-            '    <string name="moran_telemetry_cleared_toast">Cleared %d local telemetry file(s)</string>\n'
-            '    <string name="moran_live_preview_enabled">Live swipe preview pill</string>\n'
-            '    <string name="moran_live_preview_enabled_summary">Show real-time top candidate above the keyboard while gliding; drag above top edge to cancel</string>\n'
-            '    <string name="moran_personal_adapt_enabled">Local personal lexicon &amp; swipe bias</string>\n'
-            '    <string name="moran_personal_adapt_enabled_summary">Silently adapt to frequent words, chip picks, and per-layout glide offset offline (never alters Rime word order)</string>\n',
-        )
-    )
-    print(
-        patch_once(
-            app_res / "values/strings.xml",
-            'name="moran_english_swipe_enabled"',
-            '    <string name="moran_personal_adapt_enabled_summary">Silently adapt to frequent words, chip picks, and per-layout glide offset offline (never alters Rime word order)</string>\n',
-            '    <string name="moran_personal_adapt_enabled_summary">Silently adapt to frequent words, chip picks, and per-layout glide offset offline (never alters Rime word order)</string>\n'
-            '    <string name="moran_english_swipe_enabled">English mode offline swipe</string>\n'
-            '    <string name="moran_english_swipe_enabled_summary">Switch to 40k offline English word glide in English/ASCII mode (off = tap only)</string>\n',
-        )
-    )
-    print(
-        patch_once(
-            app_res / "values/strings.xml",
-            'name="moran_personal_lexicon_clear"',
-            '    <string name="moran_english_swipe_enabled_summary">Switch to 40k offline English word glide in English/ASCII mode (off = tap only)</string>\n',
-            '    <string name="moran_english_swipe_enabled_summary">Switch to 40k offline English word glide in English/ASCII mode (off = tap only)</string>\n'
-            '    <string name="moran_personal_lexicon_clear">Clear personal swipe lexicon</string>\n'
-            '    <string name="moran_personal_lexicon_clear_summary">Toggle once to clear learned frequent words and chip picks (keeps thumb offset)</string>\n'
-            '    <string name="moran_personal_lexicon_cleared_toast">Personal swipe lexicon cleared</string>\n'
-            '    <string name="tap_adaptive_bias_reset_toast">Local tap &amp; swipe thumb offsets reset</string>\n',
-        )
-    )
-    print(
-        patch_once(
-            app_res / "values-zh-rCN/strings.xml",
-            'name="moran_swipe_enabled"',
-            '    <string name="keyboard_side_padding">键盘两侧边距</string>\n',
-            '    <string name="keyboard_side_padding">键盘两侧边距</string>\n'
-            '    <string name="moran_swipe_enabled">魔然端侧神经滑行输入</string>\n'
-            '    <string name="one_handed_mode">单手键盘模式</string>\n'
-            '    <string name="one_handed_off">关闭</string>\n'
-            '    <string name="one_handed_right">右手模式</string>\n'
-            '    <string name="one_handed_left">左手模式</string>\n'
-            '    <string name="one_handed_width_percent">单手键盘宽度</string>\n',
-        )
-    )
-    print(
-        patch_once(
-            app_res / "values-zh-rCN/strings.xml",
-            'name="swipe_trail_style"',
-            '    <string name="one_handed_width_percent">单手键盘宽度</string>\n',
-            '    <string name="one_handed_width_percent">单手键盘宽度</string>\n'
-            '    <string name="swipe_trail_style">滑行轨迹风格</string>\n'
-            '    <string name="swipe_trail_theme_ribbon">主题丝带（跟随键盘强调色）</string>\n'
-            '    <string name="swipe_trail_ink">极简水墨</string>\n'
-            '    <string name="swipe_trail_aurora">纤细极光</string>\n'
-            '    <string name="swipe_trail_hidden">隐藏轨迹</string>\n',
-        )
-    )
-    print(
-        patch_once(
-            app_res / "values-zh-rCN/strings.xml",
-            'name="one_handed_horizontal_bias"',
-            '    <string name="swipe_trail_hidden">隐藏轨迹</string>\n',
-            '    <string name="swipe_trail_hidden">隐藏轨迹</string>\n'
-            '    <string name="one_handed_horizontal_bias">单手水平偏移</string>\n'
-            '    <string name="one_handed_resize">自由调整键盘</string>\n'
-            '    <string name="moran_telemetry_enabled">本地滑行与点按训练采样</string>\n'
-            '    <string name="moran_telemetry_enabled_summary">仅存本机应用目录，遇密码框自动静音，用于个人模型微调</string>\n',
-        )
-    )
-    print(
-        patch_once(
-            app_res / "values-zh-rCN/strings.xml",
-            'name="tap_heatmap_mode"',
-            '    <string name="moran_telemetry_enabled_summary">仅存本机应用目录，遇密码框自动静音，用于个人模型微调</string>\n',
-            '    <string name="moran_telemetry_enabled_summary">仅存本机应用目录，遇密码框自动静音，用于个人模型微调</string>\n'
-            '    <string name="tap_heatmap_mode">动态按键热区强度</string>\n'
-            '    <string name="tap_heatmap_off">关闭</string>\n'
-            '    <string name="tap_heatmap_light">轻</string>\n'
-            '    <string name="tap_heatmap_standard">标准</string>\n'
-            '    <string name="tap_heatmap_strong">强</string>\n'
-            '    <string name="broken_code_mode">智能断码纠错</string>\n'
-            '    <string name="broken_code_off">关闭</string>\n'
-            '    <string name="broken_code_chip_only">仅胶囊提示</string>\n'
-            '    <string name="broken_code_auto_correct">断码自动纠正</string>\n'
-            '    <string name="tap_adaptive_bias_enabled">本地拇指偏置自适应</string>\n'
-            '    <string name="tap_adaptive_bias_summary">纯本地按全宽/左手/右手分桶微幅贴合个人按压偏移</string>\n'
-            '    <string name="tap_adaptive_bias_reset">重置本地拇指偏置</string>\n'
-            '    <string name="tap_adaptive_bias_reset_summary">轻点一次即清零全部本地自学习偏置并自动归位</string>\n'
-            '    <string name="tap_debug_overlay_enabled">动态热区调试浮层</string>\n'
-            '    <string name="tap_debug_overlay_summary">在键盘叠加半透明预测热区框、真实落点红点与吸附连线</string>\n',
-        )
-    )
-    print(
-        patch_once(
-            app_res / "values-zh-rCN/strings.xml",
-            'name="moran_open_syllable_enabled"',
-            '    <string name="tap_debug_overlay_summary">在键盘叠加半透明预测热区框、真实落点红点与吸附连线</string>\n',
-            '    <string name="tap_debug_overlay_summary">在键盘叠加半透明预测热区框、真实落点红点与吸附连线</string>\n'
-            '    <string name="moran_open_syllable_enabled">开放双拼自由滑行</string>\n'
-            '    <string name="moran_open_syllable_enabled_summary">允许词库外新词、口语多音字与自由短语按合法自然码音节拼装出码</string>\n'
-            '    <string name="moran_telemetry_clear">清空本地采样文件</string>\n'
-            '    <string name="moran_telemetry_clear_summary">轻点一次即删除本机全部 telemetry-*.jsonl 日志并自动归位</string>\n'
-            '    <string name="moran_telemetry_cleared_toast">已清空 %d 个本地采样文件</string>\n',
-        )
-    )
+    # 4) strings.xml（en / zh-rCN / zh-rTW 统一真源：直白人话、无黑话、无括号解释癖）
+    en_strings = {
+        "moran_swipe_enabled": "Moran glide typing",
+        "one_handed_mode": "One-handed mode",
+        "one_handed_off": "Off",
+        "one_handed_right": "Right-handed",
+        "one_handed_left": "Left-handed",
+        "one_handed_width_percent": "One-handed keyboard width",
+        "one_handed_horizontal_bias": "One-handed horizontal position",
+        "one_handed_resize": "Resize keyboard",
+        "one_handed_mode_landscape": "One-handed mode (landscape)",
+        "one_handed_width_percent_landscape": "One-handed width (landscape)",
+        "one_handed_horizontal_bias_landscape": "One-handed position (landscape)",
+        "swipe_trail_style": "Glide trail style",
+        "swipe_trail_theme_ribbon": "Theme ribbon",
+        "swipe_trail_ink": "Minimal ink",
+        "swipe_trail_aurora": "Slender aurora",
+        "swipe_trail_hidden": "Hidden",
+        "moran_open_syllable_enabled": "Free phrase glide",
+        "moran_open_syllable_enabled_summary": "Glide words and phrases outside the built-in lexicon",
+        "moran_live_preview_enabled": "Live glide preview",
+        "moran_live_preview_enabled_summary": "Preview the current word in the top bar; drag outside letters to cancel",
+        "moran_personal_adapt_enabled": "Learn words &amp; glide habits",
+        "moran_personal_adapt_enabled_summary": "Adapt locally to frequent words and finger positions",
+        "moran_personal_lexicon_clear": "Clear learned words",
+        "moran_personal_lexicon_clear_summary": "Remove locally learned glide words",
+        "moran_personal_lexicon_clear_confirm": "Clear all locally learned glide words?",
+        "moran_personal_lexicon_cleared_toast": "Cleared learned words",
+        "moran_english_swipe_enabled": "English glide typing",
+        "moran_english_swipe_enabled_summary": "Glide English words in English mode",
+        "moran_mixed_english_swipe_enabled": "Mixed English glide",
+        "moran_mixed_english_swipe_enabled_summary": "Glide common English words in Chinese mode, e.g. github, python",
+        "moran_grammar_rerank_enabled": "Context-aware prediction",
+        "moran_grammar_rerank_enabled_summary": "Use preceding Chinese text to pick better matches",
+        "moran_telemetry_enabled": "Local training logs",
+        "moran_telemetry_enabled_summary": "Saved locally only; paused in password fields",
+        "moran_telemetry_clear": "Clear local training logs",
+        "moran_telemetry_clear_summary": "Delete all saved local training files",
+        "moran_telemetry_clear_confirm": "Delete all saved local training log files?",
+        "moran_telemetry_cleared_toast": "Cleared %d local log file(s)",
+        "tap_heatmap_mode": "Tap accuracy boost",
+        "tap_heatmap_off": "Off",
+        "tap_heatmap_light": "Light",
+        "tap_heatmap_standard": "Standard",
+        "tap_heatmap_strong": "Strong",
+        "broken_code_mode": "Typo recovery",
+        "broken_code_off": "Off",
+        "broken_code_chip_only": "Candidate bar suggestion",
+        "broken_code_auto_correct": "Auto-correct",
+        "tap_adaptive_bias_enabled": "Adapt to thumb offset",
+        "tap_adaptive_bias_summary": "Adapt locally to full-width and one-handed tap offsets",
+        "tap_adaptive_bias_reset": "Reset thumb offset",
+        "tap_adaptive_bias_reset_summary": "Restore default key positions",
+        "tap_adaptive_bias_reset_confirm": "Reset all locally learned tap and glide thumb offsets?",
+        "tap_adaptive_bias_reset_toast": "Thumb offsets reset",
+        "tap_debug_overlay_enabled": "Show tap hitbox overlay",
+        "tap_debug_overlay_summary": "Draw predicted key hitboxes and raw tap points on the keyboard",
+        "moran_settings_title": "Moran Glide &amp; One-Handed Settings",
+        "moran_settings_summary": "Glide typing, mixed English, one-handed layout, tap accuracy, and local data",
+        "moran_cat_glide": "Glide typing",
+        "moran_cat_one_handed": "One-handed &amp; tablet layout",
+        "moran_cat_tap": "Tap accuracy &amp; typo recovery",
+        "moran_cat_data": "Local data &amp; reset",
+        "moran_quick_setup_category": "Moran Glide &amp; Schema",
+        "moran_import_package_title": "Import Moran package / model",
+        "moran_import_package_summary": "Pick a .zip schema pack, .gram model, or .onnx / .bin glide file and deploy Rime",
+        "moran_apply_mobile_custom_title": "Apply mobile word-aux preset",
+        "moran_apply_mobile_custom_summary": "Enable mobile word-aux and clean candidate bar; backs up existing config",
+        "moran_apply_mobile_custom_confirm": "Write mobile moran.custom.yaml into data/rime/ (existing file backed up to .bak) and redeploy Rime?",
+        "moran_import_ask_mobile_custom_title": "Moran schema imported",
+        "moran_import_ask_mobile_custom_msg": "Imported %1$d files and started Rime deployment. Apply the mobile word-aux preset too?",
+        "moran_import_missing_rime_plugin": "Imported %1$d files, but official plugin.rime is missing. Install plugin.rime 0.1.3 and enable Rime.",
+        "moran_import_done_rime": "Imported %1$d file(s) (%2$s), deploying Rime",
+        "moran_import_done_asset": "Loaded %1$s",
+        "moran_apply_mobile_custom_done": "Applied mobile moran.custom.yaml and redeployed Rime",
+        "moran_import_failed": "Import failed: %1$s",
+    }
 
-    print(
-        patch_once(
-            app_res / "values-zh-rCN/strings.xml",
-            'name="moran_live_preview_enabled"',
-            '    <string name="moran_telemetry_cleared_toast">已清空 %d 个本地采样文件</string>\n',
-            '    <string name="moran_telemetry_cleared_toast">已清空 %d 个本地采样文件</string>\n'
-            '    <string name="moran_live_preview_enabled">滑行实时预览药丸</string>\n'
-            '    <string name="moran_live_preview_enabled_summary">滑行途中在键盘顶部实时浮显当前最佳词；上划超出键盘顶边松手即可取消</string>\n'
-            '    <string name="moran_personal_adapt_enabled">端侧个人活词典与滑行偏置</string>\n'
-            '    <string name="moran_personal_adapt_enabled_summary">纯本地记忆高频选词、紫边纠偏与分桶滑行落点残差，不改魔然原生词序（可用重置偏置一键清零）</string>\n',
-        )
-    )
-    print(
-        patch_once(
-            app_res / "values-zh-rCN/strings.xml",
-            'name="moran_english_swipe_enabled"',
-            '    <string name="moran_personal_adapt_enabled_summary">纯本地记忆高频选词、紫边纠偏与分桶滑行落点残差，不改魔然原生词序（可用重置偏置一键清零）</string>\n',
-            '    <string name="moran_personal_adapt_enabled_summary">纯本地记忆高频选词、紫边纠偏与分桶滑行落点残差，不改魔然原生词序（可用重置偏置一键清零）</string>\n'
-            '    <string name="moran_english_swipe_enabled">英文模式离线滑行</string>\n'
-            '    <string name="moran_english_swipe_enabled_summary">在英文或西文模式下自动切换 4 万词离线英文滑行（关闭则英文态纯单点静音）</string>\n',
-        )
-    )
-    print(
-        patch_once(
-            app_res / "values-zh-rCN/strings.xml",
-            'name="moran_personal_lexicon_clear"',
-            '    <string name="moran_english_swipe_enabled_summary">在英文或西文模式下自动切换 4 万词离线英文滑行（关闭则英文态纯单点静音）</string>\n',
-            '    <string name="moran_english_swipe_enabled_summary">在英文或西文模式下自动切换 4 万词离线英文滑行（关闭则英文态纯单点静音）</string>\n'
-            '    <string name="moran_personal_lexicon_clear">清空个人活词典</string>\n'
-            '    <string name="moran_personal_lexicon_clear_summary">轻点一次仅清零端侧记忆的常用词与紫边选词，保留已学习的拇指偏置</string>\n'
-            '    <string name="moran_personal_lexicon_cleared_toast">已清空本地个人活词典</string>\n'
-            '    <string name="tap_adaptive_bias_reset_toast">已重置单点与滑行本地拇指偏置（个人活词典已保留）</string>\n',
-        )
-    )
+    zh_cn_strings = {
+        "moran_swipe_enabled": "魔然滑行输入",
+        "one_handed_mode": "单手键盘模式",
+        "one_handed_off": "关闭",
+        "one_handed_right": "右手模式",
+        "one_handed_left": "左手模式",
+        "one_handed_width_percent": "单手键盘宽度",
+        "one_handed_horizontal_bias": "单手水平偏移",
+        "one_handed_resize": "自由调整键盘",
+        "one_handed_mode_landscape": "横屏单手模式",
+        "one_handed_width_percent_landscape": "横屏单手键盘宽度",
+        "one_handed_horizontal_bias_landscape": "横屏单手水平位置",
+        "swipe_trail_style": "滑行轨迹风格",
+        "swipe_trail_theme_ribbon": "主题丝带",
+        "swipe_trail_ink": "极简水墨",
+        "swipe_trail_aurora": "纤细极光",
+        "swipe_trail_hidden": "隐藏轨迹",
+        "moran_open_syllable_enabled": "自由拼词",
+        "moran_open_syllable_enabled_summary": "滑出词库外的新词与短语",
+        "moran_live_preview_enabled": "滑行实时预览",
+        "moran_live_preview_enabled_summary": "滑动时在顶栏预览当前词，划出字母区松手取消",
+        "moran_personal_adapt_enabled": "记住常用词与习惯",
+        "moran_personal_adapt_enabled_summary": "纯本地贴合你的常用词与手指落点",
+        "moran_personal_lexicon_clear": "清空常用词记忆",
+        "moran_personal_lexicon_clear_summary": "清除本地记住的常用滑行词",
+        "moran_personal_lexicon_clear_confirm": "确定要清空本地记住的所有常用滑行词吗？",
+        "moran_personal_lexicon_cleared_toast": "已清空常用词记忆",
+        "moran_english_swipe_enabled": "英文滑行输入",
+        "moran_english_swipe_enabled_summary": "英文模式下直接滑动输入单词",
+        "moran_mixed_english_swipe_enabled": "中文下直接滑英文词",
+        "moran_mixed_english_swipe_enabled_summary": "中文下直接滑 github、python 等常见词",
+        "moran_grammar_rerank_enabled": "结合上文猜词",
+        "moran_grammar_rerank_enabled_summary": "如打完「我不」后优先猜「在意」",
+        "moran_telemetry_enabled": "记录本地训练数据",
+        "moran_telemetry_enabled_summary": "仅存本机，密码框自动暂停",
+        "moran_telemetry_clear": "清空本地训练数据",
+        "moran_telemetry_clear_summary": "删除所有已保存的本地训练文件",
+        "moran_telemetry_clear_confirm": "确定要删除所有本地训练数据文件吗？",
+        "moran_telemetry_cleared_toast": "已清空 %d 个本地训练文件",
+        "tap_heatmap_mode": "按键防误触强度",
+        "tap_heatmap_off": "关闭",
+        "tap_heatmap_light": "轻",
+        "tap_heatmap_standard": "标准",
+        "tap_heatmap_strong": "强",
+        "broken_code_mode": "打错字纠正",
+        "broken_code_off": "关闭",
+        "broken_code_chip_only": "仅候选栏提示",
+        "broken_code_auto_correct": "自动纠正",
+        "tap_adaptive_bias_enabled": "自动适应手指偏移",
+        "tap_adaptive_bias_summary": "纯本地适应全屏与单手时的按压偏差",
+        "tap_adaptive_bias_reset": "重置手指偏移",
+        "tap_adaptive_bias_reset_summary": "恢复默认按键位置",
+        "tap_adaptive_bias_reset_confirm": "确定要重置本地记录的单点与滑行手指偏移吗？",
+        "tap_adaptive_bias_reset_toast": "已重置手指偏移",
+        "tap_debug_overlay_enabled": "显示防误触热区",
+        "tap_debug_overlay_summary": "在键盘上显示按键感应范围与实际落点",
+        "moran_settings_title": "魔然滑行与单手设置",
+        "moran_settings_summary": "滑行输入、中英混滑、单手布局、防误触与数据清理",
+        "moran_cat_glide": "滑行输入",
+        "moran_cat_one_handed": "单手与平板布局",
+        "moran_cat_tap": "点按防误触与纠错",
+        "moran_cat_data": "本地数据与重置",
+        "moran_quick_setup_category": "魔然滑行与方案",
+        "moran_import_package_title": "一键导入魔然方案 / 模型",
+        "moran_import_package_summary": "选取 .zip 方案包、.gram 语法模型或 .onnx / .bin 文件，自动部署中州韵",
+        "moran_apply_mobile_custom_title": "应用手机端词辅推荐配置",
+        "moran_apply_mobile_custom_summary": "开启词辅并隐藏占宽提示，原配置自动备份",
+        "moran_apply_mobile_custom_confirm": "将在 data/rime/ 写入手机端 moran.custom.yaml 并重新部署中州韵，原文件自动备份为 .bak，是否继续？",
+        "moran_import_ask_mobile_custom_title": "魔然方案导入完成",
+        "moran_import_ask_mobile_custom_msg": "已导入 %1$d 个文件并触发中州韵部署，是否同时应用手机端词辅配置？",
+        "moran_import_missing_rime_plugin": "已导入 %1$d 个文件，但未检测到官方 plugin.rime 插件；请先安装 plugin.rime 0.1.3 并启用中州韵。",
+        "moran_import_done_rime": "已导入 %1$d 个文件（%2$s），正在部署中州韵",
+        "moran_import_done_asset": "已加载 %1$s",
+        "moran_apply_mobile_custom_done": "已应用手机端 moran.custom.yaml 并部署中州韵",
+        "moran_import_failed": "导入失败：%1$s",
+    }
 
-    # 4.5) values-zh-rTW/strings.xml: 补齐完整繁体中文设置词条（避免繁体系统回退到默认英文）
-    zh_tw_strings = app_res / "values-zh-rTW/strings.xml"
-    if zh_tw_strings.exists():
-        print(
-            patch_once(
-                zh_tw_strings,
-                'name="moran_swipe_enabled"',
-                '    <string name="keyboard_side_padding">鍵盤兩側邊距</string>\n',
-                '    <string name="keyboard_side_padding">鍵盤兩側邊距</string>\n'
-                '    <string name="moran_swipe_enabled">魔然端側神經滑行輸入</string>\n'
-                '    <string name="one_handed_mode">單手鍵盤模式</string>\n'
-                '    <string name="one_handed_off">關閉</string>\n'
-                '    <string name="one_handed_right">右手模式</string>\n'
-                '    <string name="one_handed_left">左手模式</string>\n'
-                '    <string name="one_handed_width_percent">單手鍵盤寬度</string>\n'
-                '    <string name="swipe_trail_style">滑行軌跡風格</string>\n'
-                '    <string name="swipe_trail_theme_ribbon">主題絲帶（跟隨鍵盤強調色）</string>\n'
-                '    <string name="swipe_trail_ink">極簡水墨</string>\n'
-                '    <string name="swipe_trail_aurora">纖細極光</string>\n'
-                '    <string name="swipe_trail_hidden">隱藏軌跡</string>\n'
-                '    <string name="one_handed_horizontal_bias">單手水平偏移</string>\n'
-                '    <string name="one_handed_resize">自由調整鍵盤</string>\n'
-                '    <string name="moran_telemetry_enabled">本機滑行與點按訓練採樣</string>\n'
-                '    <string name="moran_telemetry_enabled_summary">僅存本機應用程式目錄，遇密碼框自動靜音，用於個人模型微調</string>\n'
-                '    <string name="tap_heatmap_mode">動態按鍵熱區強度</string>\n'
-                '    <string name="tap_heatmap_off">關閉</string>\n'
-                '    <string name="tap_heatmap_light">輕</string>\n'
-                '    <string name="tap_heatmap_standard">標準</string>\n'
-                '    <string name="tap_heatmap_strong">強</string>\n'
-                '    <string name="broken_code_mode">智慧斷碼糾錯</string>\n'
-                '    <string name="broken_code_off">關閉</string>\n'
-                '    <string name="broken_code_chip_only">僅膠囊提示</string>\n'
-                '    <string name="broken_code_auto_correct">斷碼自動糾正</string>\n'
-                '    <string name="tap_adaptive_bias_enabled">本機拇指偏置自適應</string>\n'
-                '    <string name="tap_adaptive_bias_summary">純本機按全寬／左手／右手分桶微幅貼合個人按壓偏移</string>\n'
-                '    <string name="tap_adaptive_bias_reset">重設本機拇指偏置</string>\n'
-                '    <string name="tap_adaptive_bias_reset_summary">輕點一次即清零全部本機自學習偏置與個人活詞典並自動歸位</string>\n'
-                '    <string name="tap_debug_overlay_enabled">動態熱區除錯浮層</string>\n'
-                '    <string name="tap_debug_overlay_summary">在鍵盤疊加半透明預測熱區框、真實落點紅點與吸附連線</string>\n'
-                '    <string name="moran_open_syllable_enabled">開放雙拼自由滑行</string>\n'
-                '    <string name="moran_open_syllable_enabled_summary">允許詞庫外新詞、口語多音字與自由短語按合法自然碼音節拼裝出碼</string>\n'
-                '    <string name="moran_telemetry_clear">清空本機採樣檔案</string>\n'
-                '    <string name="moran_telemetry_clear_summary">輕點一次即刪除本機全部 telemetry-*.jsonl 日誌並自動歸位</string>\n'
-                '    <string name="moran_telemetry_cleared_toast">已清空 %d 個本機採樣檔案</string>\n'
-                '    <string name="moran_live_preview_enabled">滑行即時預覽藥丸</string>\n'
-                '    <string name="moran_live_preview_enabled_summary">滑行途中在鍵盤頂部即時浮顯目前最佳詞；上劃超出鍵盤頂邊放手即可取消</string>\n'
-                '    <string name="moran_personal_adapt_enabled">端側個人活詞典與滑行偏置</string>\n'
-                '    <string name="moran_personal_adapt_enabled_summary">純本機記憶高頻選詞、紫邊糾偏與分桶滑行落點殘差，不改魔然原生詞序（可用重設偏置一鍵清零）</string>\n',
-            )
-        )
-        print(
-            patch_once(
-                zh_tw_strings,
-                'name="moran_english_swipe_enabled"',
-                '    <string name="moran_personal_adapt_enabled_summary">純本機記憶高頻選詞、紫邊糾偏與分桶滑行落點殘差，不改魔然原生詞序（可用重設偏置一鍵清零）</string>\n',
-                '    <string name="moran_personal_adapt_enabled_summary">純本機記憶高頻選詞、紫邊糾偏與分桶滑行落點殘差，不改魔然原生詞序（可用重設偏置一鍵清零）</string>\n'
-                '    <string name="moran_english_swipe_enabled">英文模式離線滑行</string>\n'
-                '    <string name="moran_english_swipe_enabled_summary">在英文或西文模式下自動切換 4 萬詞離線英文滑行（關閉則英文態純單點靜音）</string>\n',
-            )
-        )
-        print(
-            patch_once(
-                zh_tw_strings,
-                'name="moran_personal_lexicon_clear"',
-                '    <string name="moran_english_swipe_enabled_summary">在英文或西文模式下自動切換 4 萬詞離線英文滑行（關閉則英文態純單點靜音）</string>\n',
-                '    <string name="moran_english_swipe_enabled_summary">在英文或西文模式下自動切換 4 萬詞離線英文滑行（關閉則英文態純單點靜音）</string>\n'
-                '    <string name="moran_personal_lexicon_clear">清空個人活詞典</string>\n'
-                '    <string name="moran_personal_lexicon_clear_summary">輕點一次僅清零端側記憶的常用詞與紫邊選詞，保留已學習的拇指偏置</string>\n'
-                '    <string name="moran_personal_lexicon_cleared_toast">已清空本機個人活詞典</string>\n'
-                '    <string name="tap_adaptive_bias_reset_toast">已重設單點與滑行本機拇指偏置（個人活詞典已保留）</string>\n',
-            )
-        )
-        # v0.7.1 繁中一键导入魔然方案与词辅推荐配置词条
-        print(
-            patch_once(
-                zh_tw_strings,
-                'name="moran_quick_setup_category"',
-                '</resources>',
-                '    <string name="moran_quick_setup_category">魔然方案與資產</string>\n'
-                '    <string name="moran_import_package_title">一鍵匯入魔然方案 / 模型</string>\n'
-                '    <string name="moran_import_package_summary">選取 .zip 魔然方案包、.gram 語法模型或 .onnx / .bin 滑行資產，匯入後自動部署中州韻</string>\n'
-                '    <string name="moran_apply_mobile_custom_title">寫入行動端詞輔推薦設定</string>\n'
-                '    <string name="moran_apply_mobile_custom_summary">產生 moran.custom.yaml，開啟詞輔與出簡讓全並隱藏佔寬提示（舊檔自動備份）</string>\n'
-                '    <string name="moran_apply_mobile_custom_confirm">將在 data/rime/ 寫入行動端推薦 moran.custom.yaml（原檔自動備份為 .bak）並重新部署中州韻，是否繼續？</string>\n'
-                '    <string name="moran_import_ask_mobile_custom_title">魔然方案匯入完成</string>\n'
-                '    <string name="moran_import_ask_mobile_custom_msg">已匯入 %1$d 個檔案並觸發中州韻部署。是否同時套用行動端推薦詞輔設定（隱藏佔寬提示並開啟詞輔）？</string>\n'
-                '    <string name="moran_import_missing_rime_plugin">已匯入 %1$d 個魔然檔案，但尚未偵測到官方 plugin.rime 外掛；請先安裝 fcitx5-android 0.1.3 的 plugin.rime 並啟用中州韻。</string>\n'
-                '    <string name="moran_import_done_rime">已匯入 %1$d 個檔案（%2$s），正在部署中州韻</string>\n'
-                '    <string name="moran_import_done_asset">已熱載入 %1$s，立即生效</string>\n'
-                '    <string name="moran_apply_mobile_custom_done">已寫入行動端 moran.custom.yaml 並觸發中州韻部署</string>\n'
-                '    <string name="moran_import_failed">匯入失敗：%1$s</string>\n'
-                '    <string name="one_handed_mode_landscape">橫螢幕單手模式</string>\n'
-                '    <string name="one_handed_width_percent_landscape">橫螢幕單手鍵盤寬度</string>\n'
-                '    <string name="one_handed_horizontal_bias_landscape">橫螢幕單手水平位置</string>\n'
-                '</resources>',
-            )
-        )
-        # 同步刷新繁中已有摘要文案：明示重設偏置不影響活詞典、劃出鍵盤外四邊皆可取消
-        tw_txt = zh_tw_strings.read_text(encoding="utf-8")
-        tw_new = tw_txt.replace(
-            "輕點一次即清零全部本機自學習偏置與個人活詞典並自動歸位",
-            "輕點一次僅清零單點與滑行本機偏置（保留個人活詞典）並自動歸位",
-        ).replace(
-            "滑行途中在鍵盤頂部即時浮顯目前最佳詞；上劃超出鍵盤頂邊放手即可取消",
-            "滑行途中在頂欄居中浮顯目前最佳詞；劃出字母區外任意方向放手即可取消",
-        ).replace(
-            "純本機記憶高頻選詞、紫邊糾偏與分桶滑行落點殘差，不改魔然原生詞序（可用重設偏置一鍵清零）",
-            "純本機記憶高頻選詞、紫邊糾偏與分桶滑行落點殘差，不改魔然原生詞序（偏置與活詞典可分別獨立清零）",
-        )
-        if tw_new != tw_txt:
-            zh_tw_strings.write_text(tw_new, encoding="utf-8", newline="\n")
-            print("UPDATED: values-zh-rTW/strings.xml summaries")
-    # 同步刷新简中与英文已有摘要文案
-    for sp, repls in [
-        (
-            app_res / "values-zh-rCN/strings.xml",
-            [
-                ("轻点一次即清零全部本地自学习偏置并自动归位", "轻点一次仅清零单点与滑行本地偏置（保留个人活词典）并自动归位"),
-                ("滑行途中在键盘顶部实时浮显当前最佳词；上划超出键盘顶边松手即可取消", "滑行途中在顶栏居中浮显当前最佳词；划出字母区外任意方向松手即可取消"),
-                ("纯本地记忆高频选词、紫边纠偏与分桶滑行落点残差，不改魔然原生词序（可用重置偏置一键清零）", "纯本地记忆高频选词、紫边纠偏与分桶滑行落点残差，不改魔然原生词序（偏置与活词典可分别独立清零）"),
-            ],
-        ),
-        (
-            app_res / "values/strings.xml",
-            [
-                ("Toggle once to clear all locally learned tap biases", "Toggle once to reset tap &amp; swipe thumb offsets only (keeps personal lexicon)"),
-                ("Show real-time top candidate above the keyboard while gliding; drag above top edge to cancel", "Show real-time top candidate centered in top bar; drag outside letter area in any direction to cancel"),
-            ],
-        ),
-    ]:
-        if sp.exists():
-            st = sp.read_text(encoding="utf-8")
-            sn = st
-            for old_s, new_s in repls:
-                sn = sn.replace(old_s, new_s)
-            if sn != st:
-                sp.write_text(sn, encoding="utf-8", newline="\n")
-                print(f"UPDATED: {sp.parent.name}/strings.xml summaries")
+    zh_tw_strings = {
+        "moran_swipe_enabled": "魔然滑行輸入",
+        "one_handed_mode": "單手鍵盤模式",
+        "one_handed_off": "關閉",
+        "one_handed_right": "右手模式",
+        "one_handed_left": "左手模式",
+        "one_handed_width_percent": "單手鍵盤寬度",
+        "one_handed_horizontal_bias": "單手水平偏移",
+        "one_handed_resize": "自由調整鍵盤",
+        "one_handed_mode_landscape": "橫螢幕單手模式",
+        "one_handed_width_percent_landscape": "橫螢幕單手鍵盤寬度",
+        "one_handed_horizontal_bias_landscape": "橫螢幕單手水平位置",
+        "swipe_trail_style": "滑行軌跡風格",
+        "swipe_trail_theme_ribbon": "主題絲帶",
+        "swipe_trail_ink": "極簡水墨",
+        "swipe_trail_aurora": "纖細極光",
+        "swipe_trail_hidden": "隱藏軌跡",
+        "moran_open_syllable_enabled": "自由拼詞",
+        "moran_open_syllable_enabled_summary": "滑出詞庫外的新詞與短語",
+        "moran_live_preview_enabled": "滑行即時預覽",
+        "moran_live_preview_enabled_summary": "滑動時在頂欄預覽目前詞，劃出字母區放手取消",
+        "moran_personal_adapt_enabled": "記住常用詞與習慣",
+        "moran_personal_adapt_enabled_summary": "純本機貼合你的常用詞與手指落點",
+        "moran_personal_lexicon_clear": "清空常用詞記憶",
+        "moran_personal_lexicon_clear_summary": "清除本機記住的常用滑行詞",
+        "moran_personal_lexicon_clear_confirm": "確定要清空本機記住的所有常用滑行詞嗎？",
+        "moran_personal_lexicon_cleared_toast": "已清空常用詞記憶",
+        "moran_english_swipe_enabled": "英文滑行輸入",
+        "moran_english_swipe_enabled_summary": "英文模式下直接滑動輸入單字",
+        "moran_mixed_english_swipe_enabled": "中文下直接滑英文詞",
+        "moran_mixed_english_swipe_enabled_summary": "中文下直接滑 github、python 等常見詞",
+        "moran_grammar_rerank_enabled": "結合上文猜詞",
+        "moran_grammar_rerank_enabled_summary": "如打完「我不」後優先猜「在意」",
+        "moran_telemetry_enabled": "記錄本機訓練資料",
+        "moran_telemetry_enabled_summary": "僅存本機，密碼框自動暫停",
+        "moran_telemetry_clear": "清空本機訓練資料",
+        "moran_telemetry_clear_summary": "刪除所有已儲存的本機訓練檔案",
+        "moran_telemetry_clear_confirm": "確定要刪除所有本機訓練資料檔案嗎？",
+        "moran_telemetry_cleared_toast": "已清空 %d 個本機訓練檔案",
+        "tap_heatmap_mode": "按鍵防誤觸強度",
+        "tap_heatmap_off": "關閉",
+        "tap_heatmap_light": "輕",
+        "tap_heatmap_standard": "標準",
+        "tap_heatmap_strong": "強",
+        "broken_code_mode": "打錯字糾正",
+        "broken_code_off": "關閉",
+        "broken_code_chip_only": "僅候選欄提示",
+        "broken_code_auto_correct": "自動糾正",
+        "tap_adaptive_bias_enabled": "自動適應手指偏移",
+        "tap_adaptive_bias_summary": "純本機適應全螢幕與單手時的按壓偏差",
+        "tap_adaptive_bias_reset": "重設手指偏移",
+        "tap_adaptive_bias_reset_summary": "恢復預設按鍵位置",
+        "tap_adaptive_bias_reset_confirm": "確定要重設本機記錄的單點與滑行手指偏移嗎？",
+        "tap_adaptive_bias_reset_toast": "已重設手指偏移",
+        "tap_debug_overlay_enabled": "顯示防誤觸熱區",
+        "tap_debug_overlay_summary": "在鍵盤上顯示按鍵感應範圍與實際落點",
+        "moran_settings_title": "魔然滑行與單手設定",
+        "moran_settings_summary": "滑行輸入、中英混滑、單手版面、防誤觸與資料清理",
+        "moran_cat_glide": "滑行輸入",
+        "moran_cat_one_handed": "單手與平板版面",
+        "moran_cat_tap": "點按防誤觸與糾錯",
+        "moran_cat_data": "本機資料與重設",
+        "moran_quick_setup_category": "魔然滑行與方案",
+        "moran_import_package_title": "一鍵匯入魔然方案 / 模型",
+        "moran_import_package_summary": "選取 .zip 方案包、.gram 語法模型或 .onnx / .bin 檔案，自動部署中州韻",
+        "moran_apply_mobile_custom_title": "套用行動端詞輔推薦設定",
+        "moran_apply_mobile_custom_summary": "開啟詞輔並隱藏佔寬提示，原設定自動備份",
+        "moran_apply_mobile_custom_confirm": "將在 data/rime/ 寫入行動端 moran.custom.yaml 並重新部署中州韻，原檔自動備份為 .bak，是否繼續？",
+        "moran_import_ask_mobile_custom_title": "魔然方案匯入完成",
+        "moran_import_ask_mobile_custom_msg": "已匯入 %1$d 個檔案並觸發中州韻部署，是否同時套用行動端詞輔設定？",
+        "moran_import_missing_rime_plugin": "已匯入 %1$d 個檔案，但未偵測到官方 plugin.rime 外掛；請先安裝 plugin.rime 0.1.3 並啟用中州韻。",
+        "moran_import_done_rime": "已匯入 %1$d 個檔案（%2$s），正在部署中州韻",
+        "moran_import_done_asset": "已載入 %1$s",
+        "moran_apply_mobile_custom_done": "已套用行動端 moran.custom.yaml 並部署中州韻",
+        "moran_import_failed": "匯入失敗：%1$s",
+    }
 
-    # 4.6) 简中与英文 v0.7.1 一键导入魔然方案与手机端词辅推荐配置词条
-    print(
-        patch_once(
-            app_res / "values-zh-rCN/strings.xml",
-            'name="moran_quick_setup_category"',
-            '</resources>',
-            '    <string name="moran_quick_setup_category">魔然方案与资产</string>\n'
-            '    <string name="moran_import_package_title">一键导入魔然方案 / 模型</string>\n'
-            '    <string name="moran_import_package_summary">选取 .zip 魔然方案包、.gram 语法模型或 .onnx / .bin 滑行资产，导入后自动部署中州韵</string>\n'
-            '    <string name="moran_apply_mobile_custom_title">写入手机端词辅推荐配置</string>\n'
-            '    <string name="moran_apply_mobile_custom_summary">生成 moran.custom.yaml，开启词辅与出简让全并隐藏占宽提示（旧文件自动备份）</string>\n'
-            '    <string name="moran_apply_mobile_custom_confirm">将在 data/rime/ 写入手机端推荐 moran.custom.yaml（原文件自动备份为 .bak）并重新部署中州韵，是否继续？</string>\n'
-            '    <string name="moran_import_ask_mobile_custom_title">魔然方案导入完成</string>\n'
-            '    <string name="moran_import_ask_mobile_custom_msg">已导入 %1$d 个文件并触发中州韵部署。是否同时应用手机端推荐词辅配置（隐藏占宽提示并开启词辅）？</string>\n'
-            '    <string name="moran_import_missing_rime_plugin">已导入 %1$d 个魔然文件，但未检测到官方 plugin.rime 插件；请先安装 fcitx5-android 0.1.3 的 plugin.rime 并启用中州韵。</string>\n'
-            '    <string name="moran_import_done_rime">已导入 %1$d 个文件（%2$s），正在部署中州韵</string>\n'
-            '    <string name="moran_import_done_asset">已热加载 %1$s，立即生效</string>\n'
-            '    <string name="moran_apply_mobile_custom_done">已写入手机端 moran.custom.yaml 并触发中州韵部署</string>\n'
-            '    <string name="moran_import_failed">导入失败：%1$s</string>\n'
-            '    <string name="one_handed_mode_landscape">横屏单手模式</string>\n'
-            '    <string name="one_handed_width_percent_landscape">横屏单手键盘宽度</string>\n'
-            '    <string name="one_handed_horizontal_bias_landscape">横屏单手水平位置</string>\n'
-            '</resources>',
-        )
-    )
-    print(
-        patch_once(
-            app_res / "values/strings.xml",
-            'name="moran_quick_setup_category"',
-            '</resources>',
-            '    <string name="moran_quick_setup_category">Moran Schema &amp; Assets</string>\n'
-            '    <string name="moran_import_package_title">Import Moran Package / Model</string>\n'
-            '    <string name="moran_import_package_summary">Pick a Moran .zip schema pack, .gram language model, or .onnx / .bin swipe asset and auto-deploy Rime</string>\n'
-            '    <string name="moran_apply_mobile_custom_title">Apply Mobile Word-Aux Preset</string>\n'
-            '    <string name="moran_apply_mobile_custom_summary">Write moran.custom.yaml with word-aux &amp; clean candidate bar (backs up existing file)</string>\n'
-            '    <string name="moran_apply_mobile_custom_confirm">Write recommended mobile moran.custom.yaml into data/rime/ (existing file backed up to .bak) and redeploy Rime?</string>\n'
-            '    <string name="moran_import_ask_mobile_custom_title">Moran Schema Imported</string>\n'
-            '    <string name="moran_import_ask_mobile_custom_msg">Imported %1$d files and started Rime deployment. Also apply the recommended mobile word-aux preset?</string>\n'
-            '    <string name="moran_import_missing_rime_plugin">Imported %1$d Moran files, but official plugin.rime is not installed. Please install plugin.rime 0.1.3 and enable Rime.</string>\n'
-            '    <string name="moran_import_done_rime">Imported %1$d file(s) (%2$s), deploying Rime</string>\n'
-            '    <string name="moran_import_done_asset">Hot-loaded %1$s</string>\n'
-            '    <string name="moran_apply_mobile_custom_done">Wrote mobile moran.custom.yaml and redeployed Rime</string>\n'
-            '    <string name="moran_import_failed">Import failed: %1$s</string>\n'
-            '    <string name="one_handed_mode_landscape">One-Handed Mode (Landscape)</string>\n'
-            '    <string name="one_handed_width_percent_landscape">One-Handed Width (Landscape)</string>\n'
-            '    <string name="one_handed_horizontal_bias_landscape">One-Handed Position (Landscape)</string>\n'
-            '</resources>',
-        )
-    )
+    print(upsert_strings(app_res / "values/strings.xml", en_strings))
+    print(upsert_strings(app_res / "values-zh-rCN/strings.xml", zh_cn_strings))
+    print(upsert_strings(app_res / "values-zh-rTW/strings.xml", zh_tw_strings))
 
     # 5) AppPrefs.kt: 补齐滑行开关 + 轨迹风格四档 + 自由单手模式（宽 60..97% + 水平偏移 0..100%）
     app_prefs = app_java / "data/prefs/AppPrefs.kt"
@@ -897,6 +754,29 @@ def apply_all(
             "        val moranPersonalLexiconClear = switch(\n"
             '            R.string.moran_personal_lexicon_clear, "moran_personal_lexicon_clear", false,\n'
             "            R.string.moran_personal_lexicon_clear_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n",
+        )
+    )
+    # 兼容 v0.7.2 补丁树：增补 M6-A 中文态中英混滑与 M6-B .gram 跨码语境重排开关
+    print(
+        patch_once(
+            app_prefs,
+            "val moranMixedEnglishSwipeEnabled =",
+            "        val moranEnglishSwipeEnabled = switch(\n"
+            '            R.string.moran_english_swipe_enabled, "moran_english_swipe_enabled", true,\n'
+            "            R.string.moran_english_swipe_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n",
+            "        val moranEnglishSwipeEnabled = switch(\n"
+            '            R.string.moran_english_swipe_enabled, "moran_english_swipe_enabled", true,\n'
+            "            R.string.moran_english_swipe_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
+            "        val moranMixedEnglishSwipeEnabled = switch(\n"
+            '            R.string.moran_mixed_english_swipe_enabled, "moran_mixed_english_swipe_enabled", true,\n'
+            "            R.string.moran_mixed_english_swipe_enabled_summary\n"
+            "        ) { moranSwipeEnabled.getValue() }\n\n"
+            "        val moranGrammarRerankEnabled = switch(\n"
+            '            R.string.moran_grammar_rerank_enabled, "moran_grammar_rerank_enabled", true,\n'
+            "            R.string.moran_grammar_rerank_enabled_summary\n"
             "        ) { moranSwipeEnabled.getValue() }\n",
         )
     )
@@ -2339,6 +2219,47 @@ def apply_all(
             "        }\n",
         )
     )
+    # v0.7.3 M6-A/B: TextKeyboard 接入中英混滑、.gram 跨码语境重排开关与光标前上文桥接
+    print(
+        patch_once(
+            text_kb,
+            "private val moranMixedEnglishSwipeEnabled",
+            "    private val moranEnglishSwipeEnabled by AppPrefs.getInstance().keyboard.moranEnglishSwipeEnabled\n",
+            "    private val moranEnglishSwipeEnabled by AppPrefs.getInstance().keyboard.moranEnglishSwipeEnabled\n"
+            "    private val moranMixedEnglishSwipeEnabled by AppPrefs.getInstance().keyboard.moranMixedEnglishSwipeEnabled\n"
+            "    private val moranGrammarRerankEnabled by AppPrefs.getInstance().keyboard.moranGrammarRerankEnabled\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "var moranTextBeforeCursorProvider:",
+            "    var onLivePreviewChanged: ((text: String?, cancelArmed: Boolean) -> Unit)? = null\n",
+            "    var onLivePreviewChanged: ((text: String?, cancelArmed: Boolean) -> Unit)? = null\n"
+            "    var moranTextBeforeCursorProvider: (() -> CharSequence?)? = null\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "textBeforeCursorProvider =",
+            "        capsModeProvider = {\n",
+            "        textBeforeCursorProvider = {\n"
+            "            this@TextKeyboard.moranTextBeforeCursorProvider?.invoke()\n"
+            "        }\n"
+            "        capsModeProvider = {\n",
+        )
+    )
+    print(
+        patch_once(
+            text_kb,
+            "swipeController.mixedEnglishSwipeEnabled = moranMixedEnglishSwipeEnabled",
+            "        swipeController.englishSwipeEnabled = moranEnglishSwipeEnabled\n",
+            "        swipeController.englishSwipeEnabled = moranEnglishSwipeEnabled\n"
+            "        swipeController.mixedEnglishSwipeEnabled = moranMixedEnglishSwipeEnabled\n"
+            "        swipeController.grammarRerankEnabled = moranGrammarRerankEnabled\n",
+        )
+    )
 
     # 9) KeyboardWindow.kt: 叠加 MoranSwipeOverlayView + MoranTapDebugOverlayView、订阅真实 preedit/ascii/candidate 流
     kb_win = app_java / "input/keyboard/KeyboardWindow.kt"
@@ -2550,6 +2471,17 @@ def apply_all(
             "                    commonKeyActionListener.swipeCoordinator.emitLivePreview(text, cancelArmed)\n"
             "                }\n"
             "                commonKeyActionListener.onTapBackspaceHook = { it.onTapBackspacePressed() }\n",
+        )
+    )
+    print(
+        patch_once(
+            kb_win,
+            "it.moranTextBeforeCursorProvider =",
+            "                it.onLivePreviewChanged = { text, cancelArmed ->\n",
+            "                it.moranTextBeforeCursorProvider = {\n"
+            "                    runCatching { service.currentInputConnection?.getTextBeforeCursor(8, 0) }.getOrNull()\n"
+            "                }\n"
+            "                it.onLivePreviewChanged = { text, cancelArmed ->\n",
         )
     )
     print(
@@ -2981,6 +2913,19 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             "            }\n"
             "        }\n"
             "    }\n",
+        )
+    )
+    print(
+        patch_once(
+            ckal,
+            "onEnglishConfirmed =",
+            "        onSwipeConfirmed = { code, isOov, isAltSelected, meta ->\n",
+            "        onEnglishConfirmed = { word, isAltSelected ->\n"
+            "            if (AppPrefs.getInstance().keyboard.moranPersonalAdaptEnabled.getValue()) {\n"
+            "                MoranOnnxEngine.getInstance(context).observeConfirmedEnglishWord(word, isAltSelected)\n"
+            "            }\n"
+            "        }\n"
+            "        onSwipeConfirmed = { code, isOov, isAltSelected, meta ->\n",
         )
     )
     print(
@@ -3434,6 +3379,7 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             "                Timber.i(\"MoranImport: success %s\", res)\n"
             "                if (needsFcitxRestart) {\n"
             "                    val rimeReady = restartAndEnableRimeIfAvailable()\n"
+            "                    MoranOnnxEngine.getInstance(ctx).reloadOctagramAsync()\n"
             "                    if (!rimeReady) {\n"
             "                        AlertDialog.Builder(ctx)\n"
             "                            .setTitle(R.string.moran_import_ask_mobile_custom_title)\n"
@@ -3523,6 +3469,91 @@ class CandidateUi(override val ctx: Context, private val theme: Theme, private v
             '            addCategory("Fcitx") {\n',
         )
     )
+    # 兼容 v0.7.2 补丁树：导入 .zip / .gram 后触发 MoranOnnxEngine 只读 mmap 热重载
+    print(
+        patch_once(
+            main_frag,
+            "reloadOctagramAsync()",
+            "                if (needsFcitxRestart) {\n"
+            "                    val rimeReady = restartAndEnableRimeIfAvailable()\n",
+            "                if (needsFcitxRestart) {\n"
+            "                    val rimeReady = restartAndEnableRimeIfAvailable()\n"
+            "                    MoranOnnxEngine.getInstance(ctx).reloadOctagramAsync()\n",
+        )
+    )
+    # 13) 独立分组设置页（SettingsRoute + MainFragment 顶部直达入口 + KeyboardSettingsFragment 净化原版页面）
+    settings_route = app_java / "ui/main/settings/SettingsRoute.kt"
+    print(
+        patch_once(
+            settings_route,
+            "import org.fcitx.fcitx5.android.input.moran.MoranSettingsFragment",
+            "import org.fcitx.fcitx5.android.ui.main.settings.behavior.KeyboardSettingsFragment\n",
+            "import org.fcitx.fcitx5.android.input.moran.MoranSettingsFragment\n"
+            "import org.fcitx.fcitx5.android.ui.main.settings.behavior.KeyboardSettingsFragment\n",
+        )
+    )
+    print(
+        patch_once(
+            settings_route,
+            "data object MoranSettings : SettingsRoute()",
+            "    @Serializable\n"
+            "    data object VirtualKeyboard : SettingsRoute()\n",
+            "    @Serializable\n"
+            "    data object MoranSettings : SettingsRoute()\n\n"
+            "    @Serializable\n"
+            "    data object VirtualKeyboard : SettingsRoute()\n",
+        )
+    )
+    print(
+        patch_once(
+            settings_route,
+            "fragment<MoranSettingsFragment, MoranSettings>",
+            "            fragment<KeyboardSettingsFragment, VirtualKeyboard> {\n",
+            "            fragment<MoranSettingsFragment, MoranSettings> {\n"
+            "                label = ctx.getString(R.string.moran_settings_title)\n"
+            "            }\n"
+            "            fragment<KeyboardSettingsFragment, VirtualKeyboard> {\n",
+        )
+    )
+    print(
+        patch_once(
+            main_frag,
+            "SettingsRoute.MoranSettings",
+            "            addCategory(R.string.moran_quick_setup_category) {\n",
+            "            addCategory(R.string.moran_quick_setup_category) {\n"
+            "                addPreference(\n"
+            "                    title = R.string.moran_settings_title,\n"
+            "                    summary = R.string.moran_settings_summary,\n"
+            "                    icon = R.drawable.ic_baseline_keyboard_24\n"
+            "                ) {\n"
+            "                    navigateWithAnim(SettingsRoute.MoranSettings)\n"
+            "                }\n",
+        )
+    )
+    kb_settings_frag = app_java / "ui/main/settings/behavior/KeyboardSettingsFragment.kt"
+    new_kb_settings_frag = '''/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ * SPDX-FileCopyrightText: Copyright 2021-2023 Fcitx5 for Android Contributors
+ */
+package org.fcitx.fcitx5.android.ui.main.settings.behavior
+
+import androidx.preference.PreferenceScreen
+import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceFragment
+import org.fcitx.fcitx5.android.input.moran.MoranSettingsFragment
+
+class KeyboardSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance().keyboard) {
+    override fun onPreferenceUiCreated(screen: PreferenceScreen) {
+        for (key in MoranSettingsFragment.ALL_OWNED_KEYS) {
+            screen.findPreference<androidx.preference.Preference>(key)?.let {
+                screen.removePreference(it)
+            }
+        }
+    }
+}
+'''
+    kb_settings_frag.write_text(new_kb_settings_frag, encoding="utf-8", newline="\n")
+    print("PATCHED: KeyboardSettingsFragment.kt (Moran settings moved to dedicated page)")
     print("=== ALL M3 PATCHES APPLIED CLEANLY ===")
 
 

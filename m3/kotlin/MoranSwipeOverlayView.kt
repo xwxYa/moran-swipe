@@ -561,7 +561,7 @@ class MoranEnglishCandidateBarView(
     }
 
     fun updateState(state: MoranSwipeCoordinator.EnglishCandidateBarState?) {
-        if (state == null || state.words.size < 2) {
+        if (state == null || state.words.isEmpty()) {
             currentState = null
             if (visibility != GONE) {
                 removeAllViews()
