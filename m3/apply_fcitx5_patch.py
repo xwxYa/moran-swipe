@@ -3554,6 +3554,8 @@ class KeyboardSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance(
 '''
     kb_settings_frag.write_text(new_kb_settings_frag, encoding="utf-8", newline="\n")
     print("PATCHED: KeyboardSettingsFragment.kt (Moran settings moved to dedicated page)")
+    from apply_bibi_patch import apply_bibi_linkage
+    apply_bibi_linkage(repo_dir, m3_root)
     print("=== ALL M3 PATCHES APPLIED CLEANLY ===")
 
 

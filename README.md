@@ -13,6 +13,7 @@
 - 顶栏预览与出界取消：滑行时在顶栏居中预览当前词，划出字母区任意边界松手取消；长按符号菜单自动锁定；右侧保留紫边换码胶囊。
 - 自由单手与平板布局：横竖屏独立记忆，留白侧边栏一键切换全宽与左右手，支持可视化拖拽宽高与位置（横屏及平板可缩窄至 `32%`）。
 - 防误触、纠错与本地自适应：按魔然双拼组合微调按键感应范围，支持打错字提示或自动纠正，并在本地适应常用词与手指落点偏移；所有专属选项集中在首页「魔然滑行与单手设置」内，全程零网络权限。
+- 扩展联动（可选）：在设置页「扩展联动（说点啥）」中可按需开启 [BiBi-Keyboard](https://github.com/BryceWG/BiBi-Keyboard) 的长按空格语音输入与跨端剪贴板同步。
 
 ## 基准评测
 
@@ -118,7 +119,7 @@ python3 m3/apply_fcitx5_patch.py --repo <fcitx5-android-repo> --m3 ./m3 \
   --model models/v7_public/moran_v7_public_pro_deploy_int8.onnx \
   --trie m3/assets/moran_trie_public.bin --en-trie m3/assets/moran_en_trie.bin
 cd <fcitx5-android-repo>
-MORAN_SWIPE_ROOT=<moran-swipe-repo> ./gradlew :app:testDebugUnitTest --tests "*MoranSwipeAlignmentTest*" -PbuildABI=arm64-v8a
+MORAN_SWIPE_ROOT=<moran-swipe-repo> ./gradlew :app:testDebugUnitTest --tests "*MoranSwipeAlignmentTest*" --tests "org.fcitx.fcitx5.android.link.*" -PbuildABI=arm64-v8a
 ./gradlew :app:assembleRelease -PbuildABI=arm64-v8a
 ```
 
@@ -132,4 +133,4 @@ python -m unittest discover -s tests -v
 
 ## 协议
 
-仓库不含上游词典原文件、个人轨迹与签名密钥，预编译包见 Releases。Android 侧补丁遵循 [Fcitx5-Android](https://github.com/fcitx5-android/fcitx5-android) 的 `LGPL-2.1-or-later`；词库与公开数据集参考自 [Project Moran](https://github.com/ksqsf/rime-moran) 与 [FUTO](https://huggingface.co/datasets/futo-org/swipe.futo.org)。
+仓库不含上游词典原文件、个人轨迹与签名密钥，预编译包见 Releases。Android 侧补丁遵循 [Fcitx5-Android](https://github.com/fcitx5-android/fcitx5-android) 的 `LGPL-2.1-or-later`；跨进程语音与剪贴板桥接参考自 [BiBi-Keyboard](https://github.com/BryceWG/BiBi-Keyboard)；词库与公开数据集参考自 [Project Moran](https://github.com/ksqsf/rime-moran) 与 [FUTO](https://huggingface.co/datasets/futo-org/swipe.futo.org)。

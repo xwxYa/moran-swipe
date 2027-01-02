@@ -815,6 +815,13 @@ class MoranSwipeGestureController(
         }
     }
 
+    /** 外部模式接管（如语音录音）时，立即清空进行中的滑行轨迹与预览，防止残留误触。 */
+    fun cancelActiveGesture() {
+        resetTracking()
+        overlayView?.clearTrail()
+        onLivePreviewChanged?.invoke(null, false)
+    }
+
     private fun resetTracking() {
         if (swiping) {
             swipeSeqId++
