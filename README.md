@@ -2,7 +2,7 @@
 
 面向 Rime 魔然的离线滑行与单点纠错输入法，基于 Fcitx5-Android。词库、ONNX 模型与输入法前端解耦，更新词库或换模型只需推送 `moran_trie.bin` / `model.onnx` 到手机，不用重编 APK。
 
-在线试滑：[moran-swipe.pages.dev](https://moran-swipe.pages.dev)（浏览器本地跑 65 KB Wasm 核，免安装体验魔然滑行、先滑后辅、单手布局与自由跟打，默认不上传数据）。
+在线试滑：[yibi-type.pages.dev](https://yibi-type.pages.dev)，支持全拼、小鹤双拼与魔然双拼。公版模型目前缺多人滑行数据，欢迎在「跟打」模式滑几篇短文并自愿提交匿名轨迹（不含输入内容，默认不上传）。
 
 ![](docs/images/preview.png)
 
