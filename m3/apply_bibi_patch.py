@@ -442,6 +442,61 @@ def apply_bibi_linkage(repo_dir: pathlib.Path, m3_root: pathlib.Path) -> None:
             "        recreateInputViewPrefs.forEach {\n",
         )
     )
+    print(
+        _patch_once(
+            ims,
+            "fun setExternalComposingText(",
+            "    fun finishComposing() {\n"
+            "        val ic = currentInputConnection ?: return\n"
+            "        if (composing.isEmpty()) return\n"
+            "        composing.clear()\n"
+            "        composingText = FormattedText.Empty\n"
+            "        ic.finishComposingText()\n"
+            "    }\n",
+            "    fun finishComposing() {\n"
+            "        val ic = currentInputConnection ?: return\n"
+            "        if (composing.isEmpty()) return\n"
+            "        composing.clear()\n"
+            "        composingText = FormattedText.Empty\n"
+            "        ic.finishComposingText()\n"
+            "    }\n\n"
+            "    /**\n"
+            "     * 外部语音流式预览：同步维护 composing 与 CursorTracker，防止提交后退格滑删光标越界卡死。\n"
+            "     */\n"
+            "    fun setExternalComposingText(text: String) {\n"
+            "        val ic = currentInputConnection ?: return\n"
+            "        val lastSelection = selection.latest\n"
+            "        ic.beginBatchEdit()\n"
+            "        if (text.isEmpty()) {\n"
+            "            if (composing.isEmpty()) {\n"
+            "                selection.predict(lastSelection.start)\n"
+            "            } else {\n"
+            "                selection.predict(composing.start)\n"
+            "                composing.clear()\n"
+            "            }\n"
+            "            composingText = FormattedText.Empty\n"
+            "            ic.setComposingText(\"\", 1)\n"
+            "        } else {\n"
+            "            val start = if (composing.isEmpty()) lastSelection.start else composing.start\n"
+            "            composing.update(start, start + text.length)\n"
+            "            composingText = FormattedText.Empty\n"
+            "            selection.predict(composing.end)\n"
+            "            ic.setComposingText(text, 1)\n"
+            "        }\n"
+            "        ic.endBatchEdit()\n"
+            "    }\n\n"
+            "    /**\n"
+            "     * 外部语音最终上屏：原子替换外部 composing 区间并精准对齐 CursorTracker。\n"
+            "     */\n"
+            "    fun commitExternalComposingText(text: String) {\n"
+            "        if (text.isEmpty()) {\n"
+            "            setExternalComposingText(\"\")\n"
+            "            return\n"
+            "        }\n"
+            "        commitText(text)\n"
+            "    }\n",
+        )
+    )
 
     # 9) BaseKeyboard.kt: 加 AsrkbSpeechClient.isHolding() 短路，平时打字零开销
     base_kb = app_java / "input/keyboard/BaseKeyboard.kt"
@@ -693,6 +748,17 @@ def apply_bibi_linkage(repo_dir: pathlib.Path, m3_root: pathlib.Path) -> None:
             "                    org.fcitx.fcitx5.android.link.VoiceOverlayUiBridge.clear()\n"
             "                    org.fcitx.fcitx5.android.link.AsrkbSpeechClient.stopHoldSession()\n"
             "                }\n",
+        )
+    )
+    print(
+        _patch_once(
+            ckal,
+            "if (!preeditState.isEmpty) service.postFcitxJob { reset() }",
+            "                        SpaceLongPressBehavior.VoiceInput -> {\n"
+            "                            swipeCoordinator.clear()\n",
+            "                        SpaceLongPressBehavior.VoiceInput -> {\n"
+            "                            swipeCoordinator.clear()\n"
+            "                            if (!preeditState.isEmpty) service.postFcitxJob { reset() }\n",
         )
     )
     print("=== BIBI LINKAGE PATCHES APPLIED CLEANLY ===")

@@ -37,6 +37,8 @@ object AsrkbSpeechClient {
     private var currentState: Int = STATE_IDLE
     @Volatile
     private var holding: Boolean = false
+    @Volatile
+    private var hasPartialComposing: Boolean = false
     private var ctxRef: FcitxInputMethodService? = null
     private var audioJob: kotlinx.coroutines.Job? = null
     private var audioRecord: android.media.AudioRecord? = null
@@ -70,6 +72,7 @@ object AsrkbSpeechClient {
         val ctx = service
         ctxRef = ctx
         holding = true
+        hasPartialComposing = false
         hasPcmFrame = false
         sessionEditorGeneration = editorGeneration.currentGeneration
         prepareInputTarget(service)
@@ -93,7 +96,8 @@ object AsrkbSpeechClient {
                                         data.enforceInterface(DESCRIPTOR_CB)
                                         val _sid = data.readInt(); val text = data.readString() ?: ""
                                         service.lifecycleScope.launch {
-                                            service.currentInputConnection?.setComposingText(text, 1)
+                                            hasPartialComposing = text.isNotEmpty()
+                                            service.setExternalComposingText(text)
                                         }
                                         reply?.writeNoException(); true
                                     }
@@ -102,8 +106,8 @@ object AsrkbSpeechClient {
                                         val callbackSessionId = data.readInt()
                                         val text = data.readString() ?: ""
                                         service.lifecycleScope.launch {
-                                            service.finishComposing()
-                                            service.commitText(text)
+                                            hasPartialComposing = false
+                                            service.commitExternalComposingText(text)
                                             startCorrectionObservation(service, callbackSessionId, text)
                                         }
                                         reply?.writeNoException(); true
@@ -265,6 +269,8 @@ object AsrkbSpeechClient {
 
     private fun unbind() {
         val ctx = ctxRef
+        val clearStalePartial = hasPartialComposing
+        hasPartialComposing = false
         cancelNegotiation()
         correctionJob?.cancel()
         correctionJob = null
@@ -272,6 +278,13 @@ object AsrkbSpeechClient {
         editorEventJob = null
         correctionTracker.cancel()
         stopAudioStreaming()
+        if (clearStalePartial && ctx != null) {
+            runCatching {
+                ContextCompat.getMainExecutor(ctx).execute {
+                    ctx.setExternalComposingText("")
+                }
+            }
+        }
         try { if (bound && connection != null && ctx != null) ctx.unbindService(connection!!) } catch (_: Throwable) {}
         bound = false
         connection = null
